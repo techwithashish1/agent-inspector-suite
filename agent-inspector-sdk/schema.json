@@ -1,0 +1,404 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.com/agent-inspector/decision-event.schema.json",
+  "title": "Agent Inspector Decision Event",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "event_id",
+    "audit_trace_id",
+    "span_id",
+    "parent_span_id",
+    "schema_version",
+    "event_time_utc",
+    "event_time_epoch_ms",
+    "identity",
+    "temporal",
+    "model",
+    "context",
+    "input",
+    "reasoning",
+    "tool_calls",
+    "decision_points",
+    "output",
+    "governance"
+  ],
+  "$defs": {
+    "additionalFields": {
+      "type": "object",
+      "propertyNames": {
+        "allOf": [
+          {
+            "pattern": "^[^.]+\\..+$"
+          },
+          {
+            "not": {
+              "pattern": "^(system|governance|agent_inspector)\\..+$"
+            }
+          }
+        ]
+      },
+      "additionalProperties": true
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "org_id",
+        "team_id",
+        "agent_id",
+        "session_id",
+        "caller_type",
+        "additional_fields"
+      ],
+      "properties": {
+        "org_id": {
+          "type": "string"
+        },
+        "team_id": {
+          "type": "string"
+        },
+        "agent_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "caller_type": {
+          "type": "string"
+        },
+        "additional_fields": {
+          "$ref": "#/$defs/additionalFields"
+        }
+      }
+    },
+    "temporal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "decision_seq",
+        "additional_fields"
+      ],
+      "properties": {
+        "decision_seq": {
+          "type": "integer"
+        },
+        "additional_fields": {
+          "$ref": "#/$defs/additionalFields"
+        }
+      }
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model_name",
+        "model_provider",
+        "additional_fields"
+      ],
+      "properties": {
+        "model_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model_provider": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "additional_fields": {
+          "$ref": "#/$defs/additionalFields"
+        }
+      }
+    },
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "metadata",
+        "additional_fields"
+      ],
+      "properties": {
+        "metadata": {
+          "type": "object"
+        },
+        "additional_fields": {
+          "$ref": "#/$defs/additionalFields"
+        }
+      }
+    },
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "prompt",
+        "prompt_ref",
+        "prompt_hash_sha256",
+        "conversation_history",
+        "conversation_history_ref",
+        "conversation_history_hash_sha256",
+        "additional_fields"
+      ],
+      "properties": {
+        "prompt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt_hash_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "conversation_history": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "conversation_history_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "conversation_history_hash_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "additional_fields": {
+          "$ref": "#/$defs/additionalFields"
+        }
+      }
+    },
+    "reasoning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "summary",
+        "additional_fields"
+      ],
+      "properties": {
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "additional_fields": {
+          "$ref": "#/$defs/additionalFields"
+        }
+      }
+    },
+    "toolCalls": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "calls",
+        "additional_fields"
+      ],
+      "properties": {
+        "calls": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "additional_fields": {
+          "$ref": "#/$defs/additionalFields"
+        }
+      }
+    },
+    "decisionPoints": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "decision_seq",
+        "options_considered",
+        "selected_option",
+        "selection_reason",
+        "confidence",
+        "additional_fields"
+      ],
+      "properties": {
+        "decision_seq": {
+          "type": "integer"
+        },
+        "options_considered": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "selected_option": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "selection_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "confidence": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "additional_fields": {
+          "$ref": "#/$defs/additionalFields"
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "result",
+        "additional_fields"
+      ],
+      "properties": {
+        "result": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "additional_fields": {
+          "$ref": "#/$defs/additionalFields"
+        }
+      }
+    },
+    "governance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event_hash_sha256",
+        "prev_event_hash_sha256",
+        "kms_signature",
+        "signing_key_id",
+        "retention_policy",
+        "compliance_labels",
+        "replayability",
+        "pii_detected",
+        "additional_fields"
+      ],
+      "properties": {
+        "event_hash_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "prev_event_hash_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kms_signature": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "signing_key_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retention_policy": {
+          "type": "string"
+        },
+        "compliance_labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "replayability": {
+          "type": "string"
+        },
+        "pii_detected": {
+          "type": "boolean"
+        },
+        "additional_fields": {
+          "$ref": "#/$defs/additionalFields"
+        }
+      }
+    }
+  },
+  "properties": {
+    "event_id": {
+      "type": "string"
+    },
+    "audit_trace_id": {
+      "type": "string"
+    },
+    "span_id": {
+      "type": "string"
+    },
+    "parent_span_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "event_time_utc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "event_time_epoch_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "identity": {
+      "$ref": "#/$defs/identity"
+    },
+    "temporal": {
+      "$ref": "#/$defs/temporal"
+    },
+    "model": {
+      "$ref": "#/$defs/model"
+    },
+    "context": {
+      "$ref": "#/$defs/context"
+    },
+    "input": {
+      "$ref": "#/$defs/input"
+    },
+    "reasoning": {
+      "$ref": "#/$defs/reasoning"
+    },
+    "tool_calls": {
+      "$ref": "#/$defs/toolCalls"
+    },
+    "decision_points": {
+      "$ref": "#/$defs/decisionPoints"
+    },
+    "output": {
+      "$ref": "#/$defs/output"
+    },
+    "governance": {
+      "$ref": "#/$defs/governance"
+    }
+  }
+}

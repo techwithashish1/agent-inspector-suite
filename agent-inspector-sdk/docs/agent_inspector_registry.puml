@@ -1,0 +1,131 @@
+@startuml agent-inspector-registry — Detailed Architecture
+
+' ─── No external includes — renders offline in any PlantUML tool ─────────────
+
+left to right direction
+skinparam defaultFontName Arial
+skinparam defaultFontSize 11
+skinparam ArrowThickness 1.5
+skinparam ArrowColor #444444
+skinparam ArrowFontSize 10
+skinparam Padding 6
+skinparam RectangleBorderThickness 1.5
+skinparam ComponentBorderThickness 1.5
+skinparam ComponentFontSize 10
+skinparam DatabaseFontSize 10
+skinparam StorageFontSize 10
+skinparam NoteFontSize 9
+
+skinparam component {
+    BackgroundColor #FFFFFF
+    BorderColor #555599
+}
+skinparam database {
+    BackgroundColor #FFF9C4
+    BorderColor #F9A825
+}
+
+title <size:16><b>agent-inspector-registry</b> — Detailed Internal Architecture</size>\n<size:11><i>Self-service agent registration  •  DAX-accelerated hot read path  •  Sunset + health management</i></size>
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' CALLERS
+' ═══════════════════════════════════════════════════════════════════════════════
+
+actor "<b>agent-inspector-sdk</b>\nAuto-register on configure()\nHTTP POST /registry/agents/register" as sdk_caller #FFE082
+
+component "<b>Validation Lambda</b>\n(agent-inspector-pipeline)\nRegistration check on every event\nReads via DAX — not via HTTP API" as val_caller #EDE7F6
+
+component "<b>FastAPI Lambda</b>\n(agent-inspector-api)\n/registry/agents endpoints\nReads via DAX — not via HTTP API" as api_caller #FFF3E0
+
+component "<b>Platform Ops</b>\nHealthcheck queries\nSunset management\nManual registration override" as ops_caller #FFE082
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' API GATEWAY + REGISTRATION LAMBDA
+' ═══════════════════════════════════════════════════════════════════════════════
+
+component "<b>API Gateway  (HTTP API)</b>\nEndpoints:\n  POST   /registry/agents/register\n  GET    /registry/agents\n  GET    /registry/agents/{agent_id}\n  PUT    /registry/agents/{agent_id}/sunset\n  GET    /registry/agents/{agent_id}/health\n  DELETE /registry/agents/{agent_id}  (admin only)" as apigw #FFF8E1
+
+package "<b>Registration Lambda</b>  Python 3.12  •  API Gateway trigger" as reg_pkg #E3F2FD {
+
+    component "<b>handler.py</b>  —  Entry Point & Wiring\n\nLambda handler(event, context)  via Mangum\nRoute dispatch to registry.RegistryService\nJWT validation: IAM auth on all endpoints\nStructured logging with org_id + agent_id" as reg_h #E8EAF6
+
+    component "<b>registry.py</b>  —  Registration Domain Logic\n\nregister(agent_metadata) → RegistrationResult\n  1. Validate required fields:\n     agent_id · version · runtime · owner_team\n     schema_version · env · org_id\n  2. Upsert AgentRegistryTable:\n     PUT with ConditionExpression (upsert safe)\n     Update last_seen, version, health fields\n  3. If NEW registration:\n     Set health = 'healthy'\n     Set registered_at = now()\n  4. If KNOWN agent with version change:\n     Update version, emit schema_version_change metric\n  5. Return: registered | updated | already_current\n\ncheck_registration(agent_id, org_id) → bool\n  1. Read AgentRegistryTable via DAX (60s TTL)\n  2. Verify org_id match (prevent cross-org spoofing)\n  3. Check is_active flag\n  4. Return: registered | unregistered | inactive\n\nset_sunset(agent_id, sunset_date_utc)\n  1. Update AgentRegistryTable.schema_sunset_date\n  2. Set sunset_warning_sent = false (reset)\n  3. Scheduler picks up and sends SNS alert\n\nrun_health_checks()\n  1. Query agents with last_seen > threshold\n  2. Transition health: healthy → degraded → stale\n  3. Emit SNS alert for stale agents\n  4. CloudWatch metric: stale_agents_count\n\nsunset_alert_check()\n  1. Query agents with schema_sunset_date within 30 days\n  2. If not sunset_warning_sent: emit SNS alert\n     Update sunset_warning_sent = true" as reg_v #E8EAF6
+}
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' STORAGE
+' ═══════════════════════════════════════════════════════════════════════════════
+
+database "<b>AgentRegistryTable</b>\nCapacity: on-demand (PAY_PER_REQUEST)\nEncryption: KMS\nPITR: enabled\n\nPrimary Key:\n  pk (S)  org_id\n  sk (S)  agent_id\n\nKey attributes:\n  version            str   — semantic version\n  runtime            str   — Python 3.12 / Node 20 / etc.\n  owner_team         str\n  env                str   — dev | staging | prod\n  health             str   — healthy | degraded | stale\n  is_active          bool\n  registered_at      str   — ISO 8601 UTC\n  last_seen          str   — ISO 8601 UTC\n  schema_version     str   — event schema version pinned by SDK\n  schema_sunset_date str   — ISO 8601 UTC (nullable)\n  sunset_warning_sent bool\n\nGSI-1  AccountAgentIndex\n  pk: account_id   sk: agent_id\n  Pipeline cross-check: verify agent belongs to\n  the source AWS account sending events\n\nGSI-2  TeamAgentIndex\n  pk: org_id#owner_team   sk: agent_id\n  List all agents for a team (API + App use)" as reg_tbl
+
+database "<b>DAX Cluster  (DynamoDB Accelerator)</b>\nCache TTL: 60 seconds\nNode type: dax.r5.large (prod)\n           dax.t3.small (dev / staging)\nVPC-deployed: same VPC as Lambda functions\n\nRead path:\n  Validation Lambda → DAX → AgentRegistryTable\n  FastAPI Lambda    → DAX → AgentRegistryTable\n\nCache hit ratio target: > 95% at 1M events/day\nFallthrough on miss: transparent DynamoDB read\n\nSSM export:\n  /agent-inspector/{env}/registry/dax-endpoint\n  /agent-inspector/{env}/registry/table-arn" as reg_dax #FFF9C4
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' OBSERVABILITY
+' ═══════════════════════════════════════════════════════════════════════════════
+
+component "<b>SNS Alert Topics</b>\n\nschema_sunset_warning  — agent_id + sunset_date\nagent_stale            — agent_id + last_seen\nunregistered_agent     — agent_id + account_id\nagent_schema_mismatch  — expected vs actual version" as sns #FCE4EC
+
+component "<b>CloudWatch</b>\nregistration_count\nunregistered_agent_count\nstale_agents_count\ndax_cache_hit_ratio\nhealth_check_run_duration_ms" as cw #E0F2F1
+
+component "<b>EventBridge Scheduler</b>\nDaily health check trigger\nSunset warning sweep\n(independent of pipeline scheduler)" as eb_daily #E8EAF6
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' EDGES
+' ═══════════════════════════════════════════════════════════════════════════════
+
+' Registration flow
+sdk_caller --> apigw : POST /registry/agents/register\nTLS  •  IAM auth
+apigw --> reg_h : triggers Lambda
+reg_h --> reg_v : dispatch to RegistryService
+
+reg_v --> reg_tbl : upsert agent record\n(conditional write)
+reg_tbl --> reg_dax : cache populated\n(invalidate on write)
+
+' Pipeline read path (hot path — via DAX)
+val_caller ..> reg_dax : check_registration()\nDAX lookup  (60s TTL)
+reg_dax ..> reg_tbl : DAX miss\n→ read-through
+
+' API read path
+api_caller ..> reg_dax : agent lookup\nDAX lookup  (60s TTL)
+apigw --> reg_h : GET /registry/agents/{id}
+api_caller --> apigw : GET /registry/agents/*
+
+' Ops management
+ops_caller --> apigw : PUT /agents/{id}/sunset\nDELETE /agents/{id}
+
+' Observability
+reg_v --> sns : sunset / stale / unregistered alerts
+reg_v --> cw  : registration metrics
+eb_daily --> reg_h : daily health check\n+ sunset sweep
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' NOTES
+' ═══════════════════════════════════════════════════════════════════════════════
+
+note bottom of reg_v
+  <b>Zero-friction onboarding contract</b>
+  An unregistered agent_id NEVER causes event rejection.
+  Pipeline emits a governance.violation and stores the event.
+  Registry lookup failure (DAX down) → fail-open in pipeline
+  (best_effort: store event, emit warning metric).
+end note
+
+note bottom of reg_dax
+  <b>DAX VPC placement</b>
+  DAX cluster must be in the same VPC as the Lambda functions
+  that read it (Validation Lambda, FastAPI Lambda).
+  VPC + subnet IDs are CDK context variables per environment.
+  DAX endpoint exported to SSM; consumers read at CDK synth time.
+end note
+
+note top of reg_tbl
+  <b>Sunset lifecycle</b>
+  1. Platform Ops sets sunset_date via API.
+  2. Daily scheduler sweeps agents within 30-day window.
+  3. SNS alert sent to owner_team once (sunset_warning_sent flag).
+  4. On/after sunset_date: schema version N-2 is rejected
+     by Validation Lambda (enforces N and N-1 only).
+end note
+
+@enduml

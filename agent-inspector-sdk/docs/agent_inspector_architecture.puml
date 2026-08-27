@@ -1,0 +1,214 @@
+@startuml Agent Inspector - AI Governance & Audit Platform
+
+' ─── No external includes — renders offline in any PlantUML tool ─────────────
+
+left to right direction
+skinparam defaultFontName Arial
+skinparam defaultFontSize 11
+skinparam ArrowThickness 1.5
+skinparam ArrowColor #444444
+skinparam ArrowFontSize 10
+skinparam Padding 8
+skinparam RectangleBorderThickness 1.5
+skinparam RectangleFontStyle bold
+skinparam RectangleFontSize 12
+skinparam ComponentBorderThickness 1.5
+skinparam ComponentFontSize 11
+skinparam DatabaseFontSize 11
+skinparam QueueFontSize 11
+skinparam StorageFontSize 11
+skinparam NoteFontSize 10
+
+' ─── Stereotypes → visual shapes ─────────────────────────────────────────────
+skinparam component {
+    BackgroundColor #FFFFFF
+    BorderColor #555599
+}
+skinparam database {
+    BackgroundColor #FFF9C4
+    BorderColor #F9A825
+}
+skinparam queue {
+    BackgroundColor #E3F2FD
+    BorderColor #1565C0
+}
+skinparam storage {
+    BackgroundColor #E8F5E9
+    BorderColor #2E7D32
+}
+
+title <size:18><b>Agent Inspector — AI Governance & Audit Platform</b></size>\n<size:12><i>Forensic-grade, tamper-evident audit trails for every AI agent decision across distributed AWS accounts</i></size>
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' ACTORS
+' ═══════════════════════════════════════════════════════════════════════════════
+actor "<b>AI Engineering Teams</b>\nInstrument agents\nwith SDK" as engineer #FFE082
+actor "<b>Audit & Compliance</b>\nQuery traces\nself-service" as auditor #FFE082
+actor "<b>Platform Ops</b>\nMonitor health\n& violations" as ops #FFE082
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' SOURCE AWS ACCOUNTS
+' ═══════════════════════════════════════════════════════════════════════════════
+rectangle "  <b>Source AWS Accounts</b>  (N accounts · any region)\n  <i>Zero infrastructure beyond S3 bucket + IAM replication role</i>" as src_zone #FFF8E1 {
+
+    package "<b>agent-inspector-sdk</b>  [PyPI: pip install agent-inspector-sdk]" as sdk_pkg #FFFDE7 {
+        component "<b>[Lambda / App Runner / any runtime]</b>\n\nSDK  •  Python 3.11+\nconfigure()  •  decision()  •  flush()\nasync flush 5s  •  /tmp fallback buffer\nW3C traceparent headers\nLangChain / Bedrock / LlamaIndex hooks\nbest_effort | strict compliance modes" as sdk_fn #FFF9C4
+    }
+
+    storage "<b>[AWS S3]</b>\nSource S3 Bucket\nWORM · Object Lock >= 24h\none bucket per account\nEvents written by SDK\nput_object  TLS 1.2+" as src_s3
+}
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' CENTRAL AWS ACCOUNT
+' ═══════════════════════════════════════════════════════════════════════════════
+rectangle "  <b>Central AWS Account</b>" as central_zone #E8F5E9 {
+
+    component "<b>[AWS KMS]</b>\nOrg-Scoped Keys\nAll-at-rest encryption\nper-org key lifecycle" as kms #FBE9E7
+
+    ' ── agent-inspector-pipeline ─────────────────────────────────────────────
+    package "<b>agent-inspector-pipeline</b>  [separate git repo]" as pipeline_pkg #EDE7F6 {
+
+        queue "<b>[AWS SQS]</b>\nSQS Standard Queue\n+ DLQ  (>= 4 retries)\nS3 event notification trigger\nAt-least-once delivery" as sqs
+
+        component "<b>[AWS Lambda]</b>\nValidation Lambda  •  Python 3.12\n\n• Schema v1.0 check  (N / N-1)\n• event_hash_sha256 verify\n• IAM account_id cross-check\n• clock_skew_ms enforcement\n• Deduplication on event_id" as val_fn #E8EAF6
+
+        component "<b>[AWS Lambda]</b>\nTraceLinker Lambda  •  Python 3.12\n\n• PendingParentIndex resolution\n• Parent-child span linking\n• Causal order on event_time_utc\n• Idempotent DynamoDB writes\n  (ConditionExpression attribute_not_exists)" as linker_fn #E8EAF6
+
+        component "<b>[AWS EventBridge Scheduler]</b>\nScheduled trigger\ndev = 2 min  |  prod = 5 min\nper-org configurable (1–60 min)" as eb #E8EAF6
+
+        component "<b>[AWS Lambda]</b>\nTrace Assembler Lambda  •  Python 3.12\n\n• incomplete -> broken_chain on timeout\n• uninstrumented_boundary insertion\n• max span depth = 50 enforcement\n• SNS alert on broken_chain" as asm_fn #E8EAF6
+
+        storage "<b>[AWS S3]</b>\nQuarantine Bucket\n<color:red>invalid events only</color>\n+ SNS alert  •  never deleted" as quarantine_s3 #FFEBEE
+
+        storage "<b>[AWS S3]</b>\npipeline-failures/\n<color:red>DLQ forensic record</color>\nNever purged  •  forensic evidence" as dlq_s3 #FFEBEE
+
+        component "<b>[AWS SNS]</b>\nAlert Topics\nbroken_chain\ngovernance.violation\nquarantine  •  schema sunset\nunregistered agent" as sns #FCE4EC
+
+        component "<b>[AWS CloudWatch]</b>\nMetrics + Logs + X-Ray\nevents_received  •  validated\nquarantined  •  DLQ_depth\npipeline latency P95" as cw #E0F2F1
+    }
+
+    ' ── agent-inspector-store ─────────────────────────────────────────────────
+    package "<b>agent-inspector-store</b>  [separate git repo  •  CDK infra only  •  owns all storage]" as store_pkg #E8F5E9 {
+
+        database "<b>[AWS DynamoDB]</b>\nAgentInvocationTable\npk: org_id#audit_trace_id\nsk: span_id  |  5 GSIs\nOne item per span" as ddb_inv
+
+        database "<b>[AWS DynamoDB]</b>\nAuditTraceTable\npk: org_id  sk: audit_trace_id\ntrace_status: complete /\nincomplete / broken_chain" as ddb_trc
+
+        database "<b>[AWS DynamoDB]</b>\nDecisionEventTable\npk: agent_id\nsk: span_id#decision_seq\nAll explicit decision points" as ddb_dec
+
+        database "<b>[AWS DynamoDB]</b>\nGovernanceViolationTable\npk: org_id\nsk: violation_time_utc#event_id\nAll governance violation events" as ddb_vio
+
+        database "<b>[AWS DynamoDB]</b>\nPendingParentTable\nOut-of-order arrival buffer\nTTL attribute  •  auto-expire\non broken_chain timeout" as ddb_pnd
+
+        storage "<b>[AWS S3]</b>\nS3 Archive  •  WORM · Object Lock\norg=/env=/year=/month=/day=\n/agent=/trace=/\n{span_id}-{event_hash}.json\nHive-partitioned  •  Athena-ready\nSource of truth — DynamoDB reconstructable from S3" as s3_arch
+    }
+
+    ' ── agent-inspector-registry ──────────────────────────────────────────────
+    package "<b>agent-inspector-registry</b>  [separate git repo]" as registry_pkg #E3F2FD {
+
+        component "<b>[AWS Lambda]</b>\nRegistration Lambda  •  Python 3.12\nAuto-register on SDK configure()\nHealth check  •  schema sunset alerts" as reg_fn #E8EAF6
+
+        database "<b>[AWS DynamoDB]</b>\nAgentRegistryTable\nagent_id  •  version  •  runtime\nowner_team  •  last_seen  •  health\nschema sunset date per agent" as reg_tbl
+
+        database "<b>[AWS DAX]</b>\nDynamoDB Accelerator\n60s TTL cache\nRegistry hot read path\n1M events/day without throttling" as reg_dax #FFF9C4
+    }
+
+    ' ── agent-inspector-api ───────────────────────────────────────────────────
+    package "<b>agent-inspector-api</b>  [separate git repo]" as api_pkg #FFF3E0 {
+
+        component "<b>[IAM + JWT]</b>\nIAM Auth  •  OIDC tokens\norg_id  •  team_id  •  role  •  sub\nNo per-request DB lookup" as iam_api #FFF8E1
+
+        component "<b>[AWS API Gateway]</b>\nHTTP API\n/traces  /spans  /transactions\n/agents  /sessions  /orgs\n/health/broken-chains\n/registry/agents\n/governance/violations" as api_gw #FFF8E1
+
+        component "<b>[AWS Lambda]</b>\nFastAPI Lambda  •  Mangum adapter\nPython 3.12\nRBAC: platform_admin  org_auditor\nteam_engineer  team_auditor\nHash verify on every raw span fetch\nOpenAPI spec auto-generated" as api_fn #FFF8E1
+    }
+
+    ' ── agent-inspector-app ───────────────────────────────────────────────────
+    package "<b>agent-inspector-app</b>  [separate git repo]" as app_pkg #FCE4EC {
+
+        component "<b>[IAM + JWT]</b>\nIAM Auth  •  OIDC tokens\nIn-memory token storage\n(never localStorage)" as iam_app #FFF8E1
+
+        component "<b>[AWS ALB]</b>\nApplication Load Balancer\nInternal  •  VPC-bound\nInternal access only" as alb #FFF8E1
+
+        storage "<b>[AWS S3  +  React 18 + TypeScript]</b>\nTrace Explorer\nChain Visualiser  (react-flow DAG  •  dagre layout)\nSpan Detail View\nBroken Chain Dashboard\nAgent Registry View\nGovernance Violations View\nZustand state  •  Radix UI  •  Vite" as app_s3 #FFF8E1
+    }
+}
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' EDGES
+' ═══════════════════════════════════════════════════════════════════════════════
+
+' Users
+engineer --> sdk_fn : instruments\nagent code
+auditor --> alb : HTTPS
+ops --> alb : HTTPS
+
+' SDK → S3
+sdk_fn --> src_s3 : S3 put_object\nTLS 1.2+\nasync fire-and-forget\n<= 50ms P99 overhead
+
+' SDK → Registry
+sdk_fn ..> reg_fn : auto-register\non configure()
+
+' Cross-account replication
+src_s3 --> sqs : <b>Cross-Account S3 Replication</b>\nIAM role delegation\n<= 60s P95
+
+' Pipeline flow
+sqs --> val_fn
+val_fn -[#CC0000]-> quarantine_s3 : <color:red>invalid event</color>
+sqs -[#CC0000]-> dlq_s3 : <color:red>DLQ</color>
+val_fn ..> reg_dax : registry\nlookup
+val_fn --> linker_fn
+eb --> asm_fn : scheduled trigger
+linker_fn --> asm_fn
+asm_fn --> sns : broken_chain\nalert
+asm_fn --> cw : metrics
+
+' Pipeline → Store
+linker_fn --> ddb_inv
+linker_fn --> ddb_trc
+linker_fn --> ddb_dec
+linker_fn --> ddb_pnd
+linker_fn --> s3_arch : KMS-encrypted
+asm_fn --> ddb_trc : update status
+asm_fn --> ddb_vio : violation event
+asm_fn --> ddb_pnd : expire entries
+
+' KMS
+kms ..[#E65100]..> s3_arch : <color:#E65100>encrypts</color>
+kms ..[#E65100]..> ddb_inv : <color:#E65100>encrypts</color>
+
+' Registry
+reg_fn --> reg_tbl
+reg_tbl --> reg_dax : cached
+
+' API
+iam_api ..> api_gw : validates tokens
+api_gw --> api_fn
+api_fn --> ddb_inv : query spans
+api_fn --> ddb_trc : query traces
+api_fn --> ddb_vio : query violations
+api_fn --> s3_arch : raw fetch\n+ hash verify
+api_fn --> reg_dax : agent lookup
+
+' App
+iam_app ..> alb : auth
+alb --> app_s3 : serves SPA
+alb --> api_gw : HTTPS REST\nJWT auth
+
+' Ops alerts
+ops ..> sns : receives alerts
+
+' ─── LEGEND ──────────────────────────────────────────────────────────────────
+legend bottom right
+  |= Symbol |= Meaning |
+  | <color:#444444>——></color> | Data / event flow |
+  | <color:#444444>····></color> | Auth / config / lookup |
+  | <color:#CC0000>——></color> | Error / failure path |
+  | <color:#E65100>····></color> | Encryption relationship |
+  | <back:#FFF9C4>   </back> | AWS Lambda / DAX / KMS |
+  | <back:#FFF8E1>   </back> | API / App layer |
+  | <back:#E8F5E9>   </back> | Storage (S3, DynamoDB) |
+  | <back:#EDE7F6>   </back> | Pipeline processing |
+endlegend
+
+@enduml

@@ -1,0 +1,25 @@
+.aws-sam/
+samconfig.toml
+__pycache__/
+*.pyc
+out.json
+
+# Virtual environment
+.venv/
+venv/
+
+# Local tool/editor settings
+.claude/
+.vscode/
+.idea/
+
+# Local env and secrets
+.env
+.env.*
+!.env.example
+.aws/
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx

@@ -1,0 +1,250 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Agent Inspector data plane DynamoDB resources
+
+Parameters:
+  TableNamePrefix:
+    Type: String
+    Default: agent-inspector-data-store
+
+Resources:
+  AgentInvocationTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${TableNamePrefix}-agent-invocation'
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+        - AttributeName: audit_trace_id
+          AttributeType: S
+        - AttributeName: transaction_id
+          AttributeType: S
+        - AttributeName: agent_id
+          AttributeType: S
+        - AttributeName: session_id
+          AttributeType: S
+        - AttributeName: org_team_id
+          AttributeType: S
+        - AttributeName: event_time_utc
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: TraceIndex
+          KeySchema:
+            - AttributeName: audit_trace_id
+              KeyType: HASH
+            - AttributeName: event_time_utc
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: TransactionIndex
+          KeySchema:
+            - AttributeName: transaction_id
+              KeyType: HASH
+            - AttributeName: event_time_utc
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: AgentTimeIndex
+          KeySchema:
+            - AttributeName: agent_id
+              KeyType: HASH
+            - AttributeName: event_time_utc
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: SessionIndex
+          KeySchema:
+            - AttributeName: session_id
+              KeyType: HASH
+            - AttributeName: event_time_utc
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: OrgTeamIndex
+          KeySchema:
+            - AttributeName: org_team_id
+              KeyType: HASH
+            - AttributeName: event_time_utc
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  AuditTraceTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${TableNamePrefix}-audit-trace'
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+        - AttributeName: transaction_id
+          AttributeType: S
+        - AttributeName: status_pk
+          AttributeType: S
+        - AttributeName: status_sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: TransactionTraceIndex
+          KeySchema:
+            - AttributeName: transaction_id
+              KeyType: HASH
+            - AttributeName: sk
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: StatusIndex
+          KeySchema:
+            - AttributeName: status_pk
+              KeyType: HASH
+            - AttributeName: status_sk
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  DecisionEventTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${TableNamePrefix}-decision-event'
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+        - AttributeName: audit_trace_id
+          AttributeType: S
+        - AttributeName: event_time_utc
+          AttributeType: S
+        - AttributeName: org_env
+          AttributeType: S
+        - AttributeName: decision_type_time
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: TraceDecisionIndex
+          KeySchema:
+            - AttributeName: audit_trace_id
+              KeyType: HASH
+            - AttributeName: event_time_utc
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: OrgEnvDecisionIndex
+          KeySchema:
+            - AttributeName: org_env
+              KeyType: HASH
+            - AttributeName: decision_type_time
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  GovernanceViolationTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${TableNamePrefix}-governance-violation'
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+        - AttributeName: org_violation_type
+          AttributeType: S
+        - AttributeName: violation_time_utc
+          AttributeType: S
+        - AttributeName: org_team_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: ViolationTypeIndex
+          KeySchema:
+            - AttributeName: org_violation_type
+              KeyType: HASH
+            - AttributeName: violation_time_utc
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: TeamViolationIndex
+          KeySchema:
+            - AttributeName: org_team_id
+              KeyType: HASH
+            - AttributeName: violation_time_utc
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  PendingParentTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${TableNamePrefix}-pending-parent'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+Outputs:
+  AgentInvocationTableName:
+    Value: !Ref AgentInvocationTable
+    Export:
+      Name: !Sub '${AWS::StackName}-AgentInvocationTableName'
+
+  AuditTraceTableName:
+    Value: !Ref AuditTraceTable
+    Export:
+      Name: !Sub '${AWS::StackName}-AuditTraceTableName'
+
+  DecisionEventTableName:
+    Value: !Ref DecisionEventTable
+    Export:
+      Name: !Sub '${AWS::StackName}-DecisionEventTableName'
+
+  GovernanceViolationTableName:
+    Value: !Ref GovernanceViolationTable
+    Export:
+      Name: !Sub '${AWS::StackName}-GovernanceViolationTableName'
+
+  PendingParentTableName:
+    Value: !Ref PendingParentTable
+    Export:
+      Name: !Sub '${AWS::StackName}-PendingParentTableName'

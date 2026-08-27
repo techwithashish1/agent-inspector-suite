@@ -1,0 +1,33 @@
+# AWS SAM build artifacts and local deploy config
+.aws-sam/
+**/.aws-sam/
+samconfig.toml
+**/samconfig.toml
+
+# Local env and secrets
+.env
+.env.*
+!.env.example
+.aws/
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+# Local tool/editor settings
+.claude/
+.vscode/
+.idea/
+
+# OS/editor/temp artifacts
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.tmp
+*.temp
+*.swp
+*.swo
+
+# Logs
+*.log

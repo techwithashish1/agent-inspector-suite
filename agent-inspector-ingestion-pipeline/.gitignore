@@ -1,0 +1,46 @@
+# OS and editor noise
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Python virtual environments
+.venv/
+venv/
+env/
+
+# Test and coverage output
+.coverage
+.coverage.*
+htmlcov/
+
+# Build and packaging artifacts
+build/
+dist/
+.eggs/
+*.egg-info/
+
+# Logs
+*.log
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# VS Code local settings
+.vscode/
+
+# AWS SAM build artifacts and local deploy config
+.aws-sam/
+**/.aws-sam/
+samconfig.toml
+**/samconfig.toml
+sample_results/*

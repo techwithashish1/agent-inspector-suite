@@ -1,0 +1,57 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Single Lambda that routes to one of several AWS Bedrock AgentCore
+  agent runtimes based on an "agent" key in the input event.
+
+Globals:
+  Function:
+    Timeout: 60
+    MemorySize: 256
+    Runtime: python3.13
+
+Resources:
+  AgentRouterFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: agent-inspector-agentcore-router
+      CodeUri: src/
+      Handler: app.handler
+      Environment:
+        Variables:
+          AGENTS_CONFIG: !Sub >-
+            {
+              "resource_utilization_agent": {
+                "arn": "arn:aws:bedrock-agentcore:us-east-1:${AWS::AccountId}:runtime/resource_utilization_agent-dxnhkf5ppz",
+                "qualifier": "DEFAULT"
+              },
+              "supportagent_langgraph_support_agent": {
+                "arn": "arn:aws:bedrock-agentcore:us-east-1:${AWS::AccountId}:runtime/supportagent_langgraph_support_agent-1XZ2EZDZi0",
+                "qualifier": "DEFAULT"
+              },
+              "agsupportagent_langgraph_support_agent": {
+                "arn": "arn:aws:bedrock-agentcore:us-east-1:${AWS::AccountId}:runtime/agsupportagent_langgraph_support_agent-YegdqAAASE",
+                "qualifier": "DEFAULT"
+              }
+            }
+      Policies:
+        - Statement:
+            - Sid: InvokeAgentCoreRuntimes
+              Effect: Allow
+              Action:
+                - bedrock-agentcore:InvokeAgentRuntime
+              Resource:
+                - !Sub arn:aws:bedrock-agentcore:us-east-1:${AWS::AccountId}:runtime/resource_utilization_agent-dxnhkf5ppz
+                - !Sub arn:aws:bedrock-agentcore:us-east-1:${AWS::AccountId}:runtime/resource_utilization_agent-dxnhkf5ppz/runtime-endpoint/*
+                - !Sub arn:aws:bedrock-agentcore:us-east-1:${AWS::AccountId}:runtime/supportagent_langgraph_support_agent-1XZ2EZDZi0
+                - !Sub arn:aws:bedrock-agentcore:us-east-1:${AWS::AccountId}:runtime/supportagent_langgraph_support_agent-1XZ2EZDZi0/runtime-endpoint/*
+                - !Sub arn:aws:bedrock-agentcore:us-east-1:${AWS::AccountId}:runtime/agsupportagent_langgraph_support_agent-YegdqAAASE
+                - !Sub arn:aws:bedrock-agentcore:us-east-1:${AWS::AccountId}:runtime/agsupportagent_langgraph_support_agent-YegdqAAASE/runtime-endpoint/*
+
+Outputs:
+  AgentRouterFunctionArn:
+    Description: ARN of the agent router Lambda
+    Value: !GetAtt AgentRouterFunction.Arn
+  AgentRouterFunctionName:
+    Description: Name of the agent router Lambda
+    Value: !Ref AgentRouterFunction

@@ -1,0 +1,121 @@
+@startuml agent-inspector-sdk — Detailed Architecture
+
+' ─── No external includes — renders offline in any PlantUML tool ─────────────
+
+top to bottom direction
+skinparam defaultFontName Arial
+skinparam defaultFontSize 11
+skinparam ArrowThickness 1.5
+skinparam ArrowColor #444444
+skinparam ArrowFontSize 10
+skinparam Padding 6
+skinparam RectangleBorderThickness 1.5
+skinparam ComponentBorderThickness 1.5
+skinparam ComponentFontSize 10
+skinparam DatabaseFontSize 10
+skinparam StorageFontSize 10
+skinparam NoteFontSize 9
+
+skinparam component {
+    BackgroundColor #FFFFFF
+    BorderColor #555599
+}
+skinparam storage {
+    BackgroundColor #E8F5E9
+    BorderColor #2E7D32
+}
+
+title <size:16><b>agent-inspector-sdk</b> — Detailed Internal Architecture</size>\n<size:11><i>PyPI: pip install agent-inspector-sdk  •  Python 3.11+  •  Runtime dependency: boto3 only</i></size>
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' EXTERNAL ACTOR
+' ═══════════════════════════════════════════════════════════════════════════════
+
+actor "<b>Agent Application Code</b>\nPython 3.11+\n(Lambda / App Runner / container / any runtime)" as agent_code #FFE082
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' SDK PACKAGE INTERNALS
+' ═══════════════════════════════════════════════════════════════════════════════
+
+package "<b>agent_inspector_sdk</b>  [PyPI package  •  src layout]" as sdk #FFFDE7 {
+
+    component "<b>__init__.py</b>  —  Public API Surface\n\nconfigure(org_id, agent_id, s3_bucket, env,\n          mode='best_effort', flush_interval_s=5,\n          session_id=None, hooks=False)\n\ndecision(action, inputs, outputs, metadata=None)\n         → span_id (str)\n\nflush()  —  synchronous drain, blocks until queue empty\n             safe to call from atexit or test teardown" as pub #E8F5E9
+
+    component "<b>_config.py</b>  —  Configuration Model\n\nAgentConfig  (dataclass, frozen=True)\n  org_id          str   — validated non-empty\n  agent_id        str   — validated non-empty\n  env             str   — dev | staging | prod\n  s3_bucket       str   — target bucket name\n  s3_key_prefix   str   — default: 'events'\n  mode            str   — best_effort | strict\n  flush_interval_s int  — default 5 (1–60 allowed)\n  session_id      str   — UUID4 generated at configure()\n                          can be overridden by caller\nRaises ConfigError on invalid or missing required fields" as cfg #E3F2FD
+
+    component "<b>_schema.py</b>  —  Event Schema & Hash Integrity\n\nDecisionEvent  (dataclass, schema_version='1.0')\n  audit_trace_id    · span_id         · parent_span_id\n  agent_id          · session_id      · caller_type\n  action            · inputs_hash     · outputs_hash\n  event_id (UUID4)  · event_time_utc  · event_time_epoch_ms\n  schema_version    · governance.integrity.event_hash_sha256\n\ncompute_event_hash(event_dict) → str\n  1. Exclude 'governance' key from hash input\n  2. payload = {k:v for k,v in d.items() if k != 'governance'}\n  3. canonical = json.dumps(payload, sort_keys=True,\n                            separators=(',', ':'))\n  4. return hashlib.sha256(canonical.encode()).hexdigest()\n     *** Must match Validation Lambda exactly ***\n\nW3C traceparent:\n  Read from HTTP header or env var TRACEPARENT\n  Inject as parent_span_id when present\n\ncaller_type validation:\n  Fixed enum: app | agent | scheduled_job |\n              api_gateway | human\n  x- prefix extension accepted (x-batch-processor)\n  Other values → schema validation failure" as sch #FFF9C4
+
+    component "<b>_flush.py</b>  —  Async Flush Engine\n\nthreading.Thread(daemon=True, name='ai-inspector-flush')\n  — exactly ONE per process, started at configure()\n\nqueue.Queue(maxsize=1000)\n  — thread-safe; multiple threads call decision() concurrently\n  — on full: drop oldest event + emit warning log (never block)\n\nFlush triggers (any one is sufficient):\n  1. Background timer:  every flush_interval_s seconds\n  2. atexit handler:    on clean process exit\n  3. Explicit flush():  sync call from test / shutdown code\n\nError modes:\n  best_effort  — log warning, discard batch on S3 error\n  strict       — raise InspectorWriteError, stops flush thread" as fl #FCE4EC
+
+    component "<b>_s3.py</b>  —  S3 Write Path\n\nboto3 S3 client  (TLS 1.2+  •  path-style disabled)\nEvery put_object call includes:\n  ServerSideEncryption = 'aws:kms'\n  SSEKMSKeyId         = org_kms_key_arn (if configured)\n\nS3 object key pattern:\n  {prefix}/{org_id}/{env}/{YYYY}/{MM}/{DD}/{agent_id}/{event_id}.json\n\nRetry policy:\n  3 attempts per batch  •  exponential backoff  (100 / 200 / 400 ms)\n  Only boto3 ClientError with retryable status codes retried\n\n/tmp fallback buffer:\n  Activated when S3 unavailable after all retries\n  Path: /tmp/agent_inspector/{org_id}/{agent_id}/\n  Max 100 events per agent (FIFO eviction on overflow)\n  Retry from /tmp integrated into next flush cycle\n  Warning metric emitted on every eviction\n\nTarget: decision() call overhead ≤ 50ms P99\n  (achieved by async queue — S3 write is off the hot path)" as s3m #E8F5E9
+
+    component "<b>_registry.py</b>  —  Auto-Registration\n\nFired ONCE at configure() time  (not on every decision)\nHTTP POST  {registry_endpoint}/registry/agents/register\n\nRequest payload:\n  agent_id       · version · runtime (sys.version)\n  owner_team     · schema_version    · env\n\nResponse handling:\n  201 Created     — new registration, continue\n  200 OK          — already registered, upsert, continue\n  4xx             — best_effort: warn + continue\n                    strict: raise RegistryError + abort\n  5xx / timeout   — treated same as 4xx\n\nIdempotent server-side: repeated registrations are safe" as reg #E8EAF6
+
+    component "<b>_hooks.py</b>  —  Framework Hooks (optional)\n\nEnabled via configure(hooks=True)\n\nLangChain:   LangChainInspectorCallback\n               on_tool_start / on_tool_end → decision()\nBedrock:     BedrockResponseHook\n               post-invoke hook via middleware → decision()\nLlamaIndex:  LlamaIndexInspectorHandler\n               on_event_start / on_event_end → decision()\n\nAll hooks capture inputs_hash + outputs_hash automatically\nZero manual instrumentation needed when hooks=True" as hk #E8EAF6
+
+}
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' EXTERNAL INTEGRATION TARGETS
+' ═══════════════════════════════════════════════════════════════════════════════
+
+storage "<b>Source S3 Bucket</b>\nWORM  •  Object Lock ≥ 24h\n1 bucket per source AWS account\nIAM cross-account write role\n(SDK assumes role at runtime)" as src_s3
+
+component "<b>Registry Lambda Endpoint</b>\nHTTP POST  /registry/agents/register\nAuto-registers new agent on first configure()\nUnknown agent on pipeline event → governance.violation alert\nEP resolved from env var AGENT_INSPECTOR_REGISTRY_URL" as reg_ep #FFF8E1
+
+component "<b>boto3</b>  AWS SDK for Python\nS3 client  (only production dependency)\nboto3 version: ≥ 1.34 (pinned in pyproject.toml)" as boto3ext #F5F5F5
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' EDGES
+' ═══════════════════════════════════════════════════════════════════════════════
+
+agent_code --> pub : configure()\ndecision()\nflush()
+
+pub --> cfg : init AgentConfig\n(validates on construction)
+pub --> sch : build DecisionEvent\n+ compute event hash
+pub --> fl  : enqueue(event)
+pub --> reg : auto-register\n(once at configure())
+pub --> hk  : register hooks\n(if hooks=True)
+
+sch --> fl  : validated event\n+ sha256 hash attached
+
+fl --> s3m : flush(batch)\nevery flush_interval_s
+
+s3m --> boto3ext : put_object()\nTLS 1.2+
+boto3ext --> src_s3 : S3 put_object\nSSE-KMS header
+
+reg --> reg_ep : HTTP POST\nagent metadata
+
+hk --> pub : decision() call-through\n(hooks proxy to __init__)
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' NOTES
+' ═══════════════════════════════════════════════════════════════════════════════
+
+note right of fl
+  <b>Thread-safety model</b>
+  Any number of threads may call decision() concurrently.
+  queue.Queue is the single synchronisation point (thread-safe).
+  One daemon flush thread per process — auto-stops with process.
+  atexit guarantee: at least one final flush on clean shutdown.
+  In Lambda: flush() called explicitly in handler return path.
+end note
+
+note right of s3m
+  <b>/tmp fallback contract</b>
+  Used ONLY when S3 is unavailable at flush time.
+  Events are never silently dropped while /tmp has space.
+  If /tmp buffer is full: oldest event evicted, warning emitted.
+  In-flight event cap: 1000 (queue) + 100 (/tmp) = 1100 events.
+  /tmp survives across Lambda warm invocations — replayed on next flush.
+end note
+
+note bottom of sch
+  <b>Canonical hash is the tamper-evidence contract</b>
+  SDK computes on write → stored in governance.integrity.event_hash_sha256
+  Validation Lambda recomputes on ingest → rejects if mismatch
+  API recomputes on raw span fetch → returns HTTP 409 if mismatch
+  All three must use IDENTICAL json.dumps(sort_keys=True, separators=(',',':'))
+end note
+
+@enduml

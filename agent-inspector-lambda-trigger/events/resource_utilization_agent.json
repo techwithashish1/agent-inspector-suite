@@ -1,0 +1,6 @@
+{
+  "agent": "resource_utilization_agent",
+  "input": {
+    "prompt": "What is the current resource utilization?"
+  }
+}

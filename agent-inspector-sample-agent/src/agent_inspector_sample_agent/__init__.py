@@ -1,0 +1,1 @@
+"""Standalone sample agent package consuming agent-inspector-sdk."""

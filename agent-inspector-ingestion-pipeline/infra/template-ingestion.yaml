@@ -1,0 +1,243 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Agent Inspector S3 to DynamoDB ingestion pipeline resources
+
+Parameters:
+  DataStackName:
+    Type: String
+    Description: Name of the deployed data stack exporting DynamoDB table names
+  SourceBucketName:
+    Type: String
+  InboundPrefix:
+    Type: String
+    Default: events/
+  ProcessedPrefix:
+    Type: String
+    Default: processed/
+  FailedPrefix:
+    Type: String
+    Default: failed/
+
+Globals:
+  Function:
+    Runtime: python3.13
+    Timeout: 60
+    MemorySize: 256
+    Tracing: Active
+
+Resources:
+  IngestionDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+
+  IngestionQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 300
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt IngestionDlq.Arn
+        maxReceiveCount: 5
+
+  S3ObjectCreatedRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Route S3 object created events to SQS ingestion queue
+      EventPattern:
+        source:
+          - aws.s3
+        detail-type:
+          - Object Created
+        detail:
+          bucket:
+            name:
+              - !Ref SourceBucketName
+          object:
+            key:
+              - prefix: !Ref InboundPrefix
+      Targets:
+        - Arn: !GetAtt IngestionQueue.Arn
+          Id: IngestionQueueTarget
+
+  IngestionQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref IngestionQueue
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt IngestionQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !GetAtt S3ObjectCreatedRule.Arn
+
+  ReadAndValidateFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../src/lambdas/read_and_validate/
+      Handler: app.handler
+      Policies:
+        - S3ReadPolicy:
+            BucketName: !Ref SourceBucketName
+
+  RouteRecordFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../src/lambdas/route_record/
+      Handler: app.handler
+
+  WriteAgentInvocationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../src/lambdas/write_agent_invocation/
+      Handler: app.handler
+      Environment:
+        Variables:
+          TABLE_NAME: !ImportValue
+            Fn::Sub: '${DataStackName}-AgentInvocationTableName'
+          PROCESSED_PREFIX: !Ref ProcessedPrefix
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !ImportValue
+              Fn::Sub: '${DataStackName}-AgentInvocationTableName'
+
+  UpsertAuditTraceFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../src/lambdas/upsert_audit_trace/
+      Handler: app.handler
+      Environment:
+        Variables:
+          TABLE_NAME: !ImportValue
+            Fn::Sub: '${DataStackName}-AuditTraceTableName'
+          PROCESSED_PREFIX: !Ref ProcessedPrefix
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !ImportValue
+              Fn::Sub: '${DataStackName}-AuditTraceTableName'
+
+  WriteDecisionEventFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../src/lambdas/write_decision_event/
+      Handler: app.handler
+      Environment:
+        Variables:
+          TABLE_NAME: !ImportValue
+            Fn::Sub: '${DataStackName}-DecisionEventTableName'
+          PROCESSED_PREFIX: !Ref ProcessedPrefix
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !ImportValue
+              Fn::Sub: '${DataStackName}-DecisionEventTableName'
+
+  WriteGovernanceViolationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../src/lambdas/write_governance_violation/
+      Handler: app.handler
+      Environment:
+        Variables:
+          TABLE_NAME: !ImportValue
+            Fn::Sub: '${DataStackName}-GovernanceViolationTableName'
+          PROCESSED_PREFIX: !Ref ProcessedPrefix
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !ImportValue
+              Fn::Sub: '${DataStackName}-GovernanceViolationTableName'
+
+  FinalizeFileFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../src/lambdas/finalize_file/
+      Handler: app.handler
+      Environment:
+        Variables:
+          PROCESSED_PREFIX: !Ref ProcessedPrefix
+          FAILED_PREFIX: !Ref FailedPrefix
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref SourceBucketName
+
+  IngestionStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: STANDARD
+      DefinitionUri: ../statemachine/ingestion.asl.json
+      DefinitionSubstitutions:
+        ReadAndValidateFunctionArn: !GetAtt ReadAndValidateFunction.Arn
+        RouteRecordFunctionArn: !GetAtt RouteRecordFunction.Arn
+        WriteAgentInvocationFunctionArn: !GetAtt WriteAgentInvocationFunction.Arn
+        UpsertAuditTraceFunctionArn: !GetAtt UpsertAuditTraceFunction.Arn
+        WriteDecisionEventFunctionArn: !GetAtt WriteDecisionEventFunction.Arn
+        WriteGovernanceViolationFunctionArn: !GetAtt WriteGovernanceViolationFunction.Arn
+        FinalizeFileFunctionArn: !GetAtt FinalizeFileFunction.Arn
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ReadAndValidateFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref RouteRecordFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref WriteAgentInvocationFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref UpsertAuditTraceFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref WriteDecisionEventFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref WriteGovernanceViolationFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref FinalizeFileFunction
+
+  PipeExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: pipes.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: PipeReadQueueAndStartWorkflow
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                  - sqs:ChangeMessageVisibility
+                Resource: !GetAtt IngestionQueue.Arn
+              - Effect: Allow
+                Action:
+                  - states:StartExecution
+                Resource: !GetAtt IngestionStateMachine.Arn
+
+  IngestionPipe:
+    Type: AWS::Pipes::Pipe
+    Properties:
+      Name: !Sub '${AWS::StackName}-ingestion-pipe'
+      RoleArn: !GetAtt PipeExecutionRole.Arn
+      Source: !GetAtt IngestionQueue.Arn
+      SourceParameters:
+        SqsQueueParameters:
+          BatchSize: 1
+      Target: !Ref IngestionStateMachine
+      TargetParameters:
+        StepFunctionStateMachineParameters:
+          InvocationType: FIRE_AND_FORGET
+        InputTemplate: '{"event": <$.body>}'
+
+Outputs:
+  IngestionQueueUrl:
+    Value: !Ref IngestionQueue
+
+  IngestionStateMachineArn:
+    Value: !Ref IngestionStateMachine

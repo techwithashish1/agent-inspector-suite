@@ -1,0 +1,6 @@
+{
+  "agent": "does_not_exist",
+  "input": {
+    "prompt": "This should return a 400 error."
+  }
+}

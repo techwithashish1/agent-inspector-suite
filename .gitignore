@@ -1,0 +1,68 @@
+# =============================================================================
+# Repo-wide safety net for the agent-inspector-suite monorepo.
+# Each sub-project also keeps its own, more specific .gitignore alongside its
+# code (git applies nested .gitignore files automatically) - this root file
+# is a backstop so the same categories of junk/secrets can never slip in
+# regardless of which sub-project they show up under.
+# =============================================================================
+
+# --- Language / build artifacts (any depth) ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+*.log
+
+# --- Virtual environments ---
+.venv/
+venv/
+env/
+
+# --- Node / CDK ---
+node_modules/
+cdk.out/
+.cdk.staging/
+
+# --- AWS SAM build + local deploy config ---
+.aws-sam/
+samconfig.toml
+
+# --- Local secrets / credentials (never commit real values) ---
+.env
+.env.*
+!.env.example
+.aws/
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+# --- Local tool / editor settings ---
+.claude/
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# --- OS junk ---
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# --- Local release/deployment artifacts ---
+*.zip
+*.tar
+*.tar.gz
+*.tmp
+*.temp

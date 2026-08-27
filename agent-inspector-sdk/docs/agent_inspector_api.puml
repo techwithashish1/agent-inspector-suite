@@ -1,0 +1,181 @@
+@startuml agent-inspector-api — Detailed Architecture
+
+' ─── No external includes — renders offline in any PlantUML tool ─────────────
+
+left to right direction
+skinparam defaultFontName Arial
+skinparam defaultFontSize 11
+skinparam ArrowThickness 1.5
+skinparam ArrowColor #444444
+skinparam ArrowFontSize 10
+skinparam Padding 6
+skinparam RectangleBorderThickness 1.5
+skinparam ComponentBorderThickness 1.5
+skinparam ComponentFontSize 10
+skinparam DatabaseFontSize 10
+skinparam StorageFontSize 10
+skinparam NoteFontSize 9
+
+skinparam component {
+    BackgroundColor #FFFFFF
+    BorderColor #555599
+}
+skinparam database {
+    BackgroundColor #FFF9C4
+    BorderColor #F9A825
+}
+skinparam storage {
+    BackgroundColor #E8F5E9
+    BorderColor #2E7D32
+}
+
+title <size:16><b>agent-inspector-api</b> — Detailed Internal Architecture</size>\n<size:11><i>FastAPI + Mangum on Lambda  •  IAM + JWT auth  •  Read-only query service  •  Python 3.12</i></size>
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' CALLERS
+' ═══════════════════════════════════════════════════════════════════════════════
+
+actor "<b>Audit & Compliance</b>\nSelf-service trace queries\nGovernance violation reports" as auditor #FFE082
+
+actor "<b>Platform Ops</b>\nBroken chain dashboard\nAgent health overview" as ops #FFE082
+
+actor "<b>AI Engineering Teams</b>\nTrace debugging\nSpan inspection" as engineer #FFE082
+
+component "<b>agent-inspector-app</b>\nReact SPA\nHTTPS REST  •  JWT auth header" as app_caller #FCE4EC
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' API GATEWAY
+' ═══════════════════════════════════════════════════════════════════════════════
+
+component "<b>AWS API Gateway  (HTTP API)</b>\nBase URL: /api/v1\nJWT Authorizer: IAM + OIDC token\nCORS: allowed origins = ALB domain only\nThrottling: 1000 RPS burst  •  500 RPS steady\nAccess logging: CloudWatch (org_id + role + endpoint)\nOpenAPI spec auto-exported via Lambda" as apigw #FFF8E1
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' FASTAPI LAMBDA
+' ═══════════════════════════════════════════════════════════════════════════════
+
+package "<b>FastAPI Lambda</b>  Python 3.12  •  Mangum adapter  •  API Gateway trigger" as api_pkg #FFF3E0 {
+
+    component "<b>main.py</b>  —  FastAPI App + Mangum Adapter\n\nfrom mangum import Mangum\napp = FastAPI(title='Agent Inspector API', version='1.0')\nhandler = Mangum(app, lifespan='off')\n\nMiddleware stack (applied in order):\n  1. RequestIDMiddleware   — injects X-Request-ID header\n  2. StructlogMiddleware   — structured access log per request\n  3. RBACMiddleware        — extracts JWT claims, builds principal\n\nOpenAPI docs auto-generated at /api/v1/docs\n(disabled in prod; enabled in dev + staging)" as main_mod #FFF8E1
+
+    component "<b>auth.py</b>  —  JWT Validation & RBAC\n\nJWT validation:\n  Verify signature using OIDC JWKS endpoint\n  Validate: exp · iss · aud · org_id claim\n  Cache public keys (60s TTL, background refresh)\n  Reject missing or expired tokens with HTTP 401\n\nClaims extracted:\n  org_id · team_id · role · sub\n\nRBAC role hierarchy (ascending permissions):\n  team_auditor   — read own team traces + spans\n  team_engineer  — read own team + write SDK config\n  org_auditor    — read all traces in org\n  platform_admin — read all orgs + manage sunset\n\n@require_role(min_role='team_auditor') decorator\n  Applied to every route — never inline RBAC checks\n  Enforces org_id claim matches resource org_id\n  Returns HTTP 403 on role insufficient\n  Returns HTTP 401 on missing/invalid token\n\nNo per-request database lookup — all from JWT claims" as auth_mod #FFF8E1
+
+    package "<b>routes/</b>  —  API Route Modules" as routes_pkg #FFFDE7 {
+
+        component "<b>traces.py</b>\nGET  /traces\n       ?org_id · status · from_time · to_time\n       ?agent_id · team_id · page_size · cursor\n       → paginated list of AuditTrace summaries\nGET  /traces/{audit_trace_id}\n       → full AuditTrace + span count + status\nGET  /traces/{audit_trace_id}/spans\n       → all spans ordered by event_time_utc\n       Reads: AuditTraceTable + AgentInvocationTable GSI-1" as r_traces #FFFDE7
+
+        component "<b>spans.py</b>\nGET  /spans/{span_id}\n       → full span detail + parent/child refs\nGET  /spans/{span_id}/raw\n       → original S3 event JSON + hash verify\n       S3 fetch → recompute hash → compare\n       HTTP 409 if hash mismatch (tamper detected)\n       Reads: AgentInvocationTable + S3 Archive" as r_spans #FFFDE7
+
+        component "<b>agents.py</b>\nGET  /agents\n       ?org_id · team_id · health · page_size\n       → paginated agent list\nGET  /agents/{agent_id}\n       → full agent profile from registry\nGET  /agents/{agent_id}/spans\n       ?from_time · to_time · page_size · cursor\n       → spans for agent, time-range filtered\n       Reads: DAX (registry) + AgentInvocationTable GSI-3" as r_agents #FFFDE7
+
+        component "<b>sessions.py</b>\nGET  /sessions/{session_id}\n       → all spans for a session\nGET  /sessions/{session_id}/traces\n       → all traces linked to session\n       Reads: AgentInvocationTable GSI-4" as r_sessions #FFFDE7
+
+        component "<b>governance.py</b>\nGET  /governance/violations\n       ?org_id · team_id · violation_type\n       ?from_time · to_time · severity · cursor\n       → paginated violation list\nGET  /governance/violations/{event_id}\n       → full violation detail\nGET  /health/broken-chains\n       → all broken_chain traces (active)\n       ?org_id · resolved · page_size · cursor\n       Reads: GovernanceViolationTable + AuditTraceTable GSI-2" as r_gov #FFFDE7
+
+        component "<b>registry.py</b>\nGET  /registry/agents\n       → paginated agent registry list\n       ?org_id · team_id · health · sunset_before\nGET  /registry/agents/{agent_id}\n       → agent registration detail\n       Reads: DAX (AgentRegistryTable via DAX)" as r_reg #FFFDE7
+
+        component "<b>health.py</b>\nGET  /health\n       → platform health status (no auth required)\n       Checks: DynamoDB reachable · DAX reachable · S3 reachable\n       Returns HTTP 200 (healthy) or 503 (degraded)" as r_health #FFFDE7
+    }
+
+    package "<b>models/</b>  —  Pydantic Request & Response Models" as models_pkg #F5F5F5 {
+        component "<b>Pydantic models</b>\nAuditTraceResponse  ·  SpanResponse\nAgentResponse       ·  ViolationResponse\nPaginatedResponse[T] — generic wrapper\n\nAll responses follow API contract:\n  { 'data': ..., 'pagination': { 'next_cursor': ...,\n    'has_more': bool, 'count': int } }\n\nAll errors:\n  { 'error': { 'code': 'UPPER_SNAKE',\n    'message': '...', 'request_id': '...' } }\n\nDate/time: ISO 8601 UTC strings (*_utc suffix)\nPagination: cursor = base64(DynamoDB LastEvaluatedKey)\nPage size: default 100 · max 500" as pydantic_mods #F5F5F5
+    }
+}
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' DATA SOURCES (owned by agent-inspector-store + registry)
+' ═══════════════════════════════════════════════════════════════════════════════
+
+rectangle "<b>Data Sources</b>  (ARNs from SSM Parameter Store)" as data_zone #F1F8E9 {
+
+    database "<b>AgentInvocationTable</b>\nGSI queries:\n  GSI-1 TraceIndex\n  GSI-3 AgentTimeIndex\n  GSI-4 SessionIndex\n  GSI-5 OrgTeamIndex" as ddb_inv
+
+    database "<b>AuditTraceTable</b>\nGSI queries:\n  GSI-2 StatusIndex\n  (broken_chain filter)" as ddb_trc
+
+    database "<b>DecisionEventTable</b>\nGSI queries:\n  GSI-1 TraceDecisionIndex\n  GSI-2 OrgEnvDecisionIndex" as ddb_dec
+
+    database "<b>GovernanceViolationTable</b>\nGSI queries:\n  GSI-1 ViolationTypeIndex\n  GSI-2 TeamViolationIndex" as ddb_vio
+
+    database "<b>AgentRegistryTable</b>\nvia DAX (60s TTL)\nAll agent lookups cached" as reg_dax
+
+    storage "<b>S3 Archive</b>\nRaw event fetch\n+ hash verification\n(spans/{id}/raw endpoint only)" as s3_arch
+}
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' EDGES
+' ═══════════════════════════════════════════════════════════════════════════════
+
+' Callers to API Gateway
+auditor  --> apigw : HTTPS + JWT
+ops      --> apigw : HTTPS + JWT
+engineer --> apigw : HTTPS + JWT
+app_caller --> apigw : HTTPS + JWT\n(ALB proxies to APIGW)
+
+' API Gateway to Lambda
+apigw --> main_mod : invoke Lambda\n(JWT pre-validated)
+
+' Auth middleware
+main_mod --> auth_mod : validate JWT\nextract claims
+
+' Route dispatch
+main_mod --> r_traces   : GET /traces*
+main_mod --> r_spans    : GET /spans*
+main_mod --> r_agents   : GET /agents*
+main_mod --> r_sessions : GET /sessions*
+main_mod --> r_gov      : GET /governance*\nGET /health/broken-chains
+main_mod --> r_reg      : GET /registry/agents*
+main_mod --> r_health   : GET /health
+
+' Route → data source
+r_traces   --> ddb_trc  : trace queries
+r_traces   --> ddb_inv  : span list  (GSI-1)
+r_spans    --> ddb_inv  : span detail
+r_spans    --> s3_arch  : raw fetch\n+ hash verify
+r_agents   --> reg_dax  : agent lookup (DAX)
+r_agents   --> ddb_inv  : agent spans (GSI-3)
+r_sessions --> ddb_inv  : session spans (GSI-4)
+r_gov      --> ddb_vio  : violation queries
+r_gov      --> ddb_trc  : broken chain list (GSI-2)
+r_reg      --> reg_dax  : registry list (DAX)
+
+' Pydantic used by all routes
+r_traces   ..> pydantic_mods : serialise response
+r_spans    ..> pydantic_mods : serialise response
+r_agents   ..> pydantic_mods : serialise response
+r_sessions ..> pydantic_mods : serialise response
+r_gov      ..> pydantic_mods : serialise response
+r_reg      ..> pydantic_mods : serialise response
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' NOTES
+' ═══════════════════════════════════════════════════════════════════════════════
+
+note bottom of auth_mod
+  <b>JWT claim-based isolation</b>
+  Every request includes org_id claim from JWT.
+  Routes automatically scope DynamoDB queries to org_id.
+  No row-level security needed in DynamoDB —
+  enforced at query construction time in route handlers.
+  @require_role decorator handles role elevation checks.
+end note
+
+note bottom of r_spans
+  <b>Hash verification on raw fetch</b>
+  When /spans/{id}/raw is called:
+    1. Fetch raw JSON from S3 Archive
+    2. Recompute SHA-256 hash (canonical algorithm)
+    3. Compare with stored event_hash_sha256
+    4. If match: return raw event (HTTP 200)
+    5. If mismatch: return HTTP 409 TAMPER_DETECTED
+       Log forensic alert to CloudWatch + SNS
+end note
+
+note bottom of main_mod
+  <b>API performance targets</b>
+  GET /traces/{id}/spans (100 spans): ≤ 3s P95
+    achieved via DynamoDB GSI + in-memory DAG sort
+  GET /health: ≤ 100ms P99 (no auth required)
+  Pagination prevents unbounded DynamoDB scans —
+  all list queries use cursor + page_size cap of 500.
+end note
+
+@enduml

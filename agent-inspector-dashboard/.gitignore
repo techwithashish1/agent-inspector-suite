@@ -1,0 +1,21 @@
+frontend/node_modules/
+frontend/dist/
+frontend/public/config.json
+frontend/.generated-config.*.json
+frontend/config.*.json
+
+backend/.aws-sam/
+backend/.venv/
+backend/__pycache__/
+backend/**/__pycache__/
+backend/**/*.pyc
+backend/samconfig.toml
+.claude/*
+
+# OS / editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp

@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agent-inspector-sample-agent"
+version = "0.1.0"
+description = "Sample LangGraph agent that integrates agent-inspector-sdk"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "agent-inspector-sdk>=0.1.0",
+    "langgraph>=0.2",
+    "langchain-core>=0.3",
+    "langchain-aws>=0.2",
+    "bedrock-agentcore>=1.14.1",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agent_inspector_sample_agent"]
+
+[tool.uv.sources]
+agent-inspector-sdk = { path = "vendor/wheels/agent_inspector_sdk-0.1.0-py3-none-any.whl" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

@@ -1,0 +1,197 @@
+@startuml agent-inspector-pipeline — Detailed Architecture
+
+' ─── No external includes — renders offline in any PlantUML tool ─────────────
+
+left to right direction
+skinparam defaultFontName Arial
+skinparam defaultFontSize 11
+skinparam ArrowThickness 1.5
+skinparam ArrowColor #444444
+skinparam ArrowFontSize 10
+skinparam Padding 6
+skinparam RectangleBorderThickness 1.5
+skinparam ComponentBorderThickness 1.5
+skinparam ComponentFontSize 10
+skinparam DatabaseFontSize 10
+skinparam StorageFontSize 10
+skinparam QueueFontSize 10
+skinparam NoteFontSize 9
+
+skinparam component {
+    BackgroundColor #FFFFFF
+    BorderColor #555599
+}
+skinparam database {
+    BackgroundColor #FFF9C4
+    BorderColor #F9A825
+}
+skinparam queue {
+    BackgroundColor #E3F2FD
+    BorderColor #1565C0
+}
+skinparam storage {
+    BackgroundColor #E8F5E9
+    BorderColor #2E7D32
+}
+
+title <size:16><b>agent-inspector-pipeline</b> — Detailed Internal Architecture</size>\n<size:11><i>Event ingestion, validation, span linking, trace assembly  •  Python 3.12 Lambda  •  At-least-once delivery</i></size>
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' INPUTS
+' ═══════════════════════════════════════════════════════════════════════════════
+
+storage "<b>Source S3 Buckets</b>\n(1 per source account)\nSDK put_object events\nS3 event notification\ncross-account replication" as src_s3
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' SQS LAYER
+' ═══════════════════════════════════════════════════════════════════════════════
+
+queue "<b>SQS Standard Queue</b>\nSource: S3 event notification\n(native S3 format, no custom envelope)\nVisibility timeout: 5 min\nMessage retention: 4 days\nBatch size: 10 messages" as sqs
+
+queue "<b>Dead Letter Queue  (DLQ)</b>\nActivated after ≥ 4 failed\nLambda retry attempts\nRetention: 14 days" as dlq
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' VALIDATION LAMBDA
+' ═══════════════════════════════════════════════════════════════════════════════
+
+package "<b>Validation Lambda</b>  Python 3.12  •  SQS trigger  •  batch size 10" as val_pkg #EDE7F6 {
+
+    component "<b>handler.py</b>  —  Entry Point & Wiring\n\nLambda handler(event, context)\nDeserialise SQS records\nWire: validator.Validator → process each record\nReturn partial batch failure on record errors\nStructured logging with request_id + org_id" as val_h #E8EAF6
+
+    component "<b>validator.py</b>  —  Validation Domain Logic\n\n1. JSON parse  + UTF-8 decode\n2. Schema version check  (accept v1.0 and v1.x / N-1)\n3. Required field presence check\n4. event_hash_sha256 recompute\n   (canonical: sort_keys, no whitespace)\n   Mismatch → quarantine + IntegrityError\n5. IAM account_id cross-check\n   Compare event.account_id vs registered\n   replication role ARN in AgentRegistryTable\n6. clock_skew_ms enforcement\n   event_time_epoch_ms vs Lambda receive time\n   Max skew: configurable per org (default 30s)\n7. event_id deduplication\n   Check against recent events in DynamoDB\n   ConditionalCheckFailed = duplicate, discard\n8. caller_type enum validation\n   Fixed values + x- prefix extension rule\n   Non-prefixed unknown value → quarantine\n\nOn PASS:  forward event to TraceLinker SQS queue\nOn FAIL:  write to Quarantine S3 + SNS alert\nOn ERROR: raise to runtime → SQS retry applies" as val_v #E8EAF6
+}
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' TRACE LINKER LAMBDA
+' ═══════════════════════════════════════════════════════════════════════════════
+
+package "<b>TraceLinker Lambda</b>  Python 3.12  •  SQS trigger  •  batch size 5" as lnk_pkg #EDE7F6 {
+
+    component "<b>handler.py</b>  —  Entry Point & Wiring\n\nLambda handler(event, context)\nDeserialise validated event records\nWire: linker.TraceLinker → process each span\nReturn partial batch failure on record errors\nAll writes use structured context logging" as lnk_h #E8EAF6
+
+    component "<b>linker.py</b>  —  Span Linking Domain Logic\n\n1. Read PendingParentTable for parent_span_id\n   (out-of-order arrival: parent may not exist yet)\n2. If parent EXISTS in PendingParentTable:\n   a. Link as child span\n   b. Establish causal order on event_time_utc\n   c. Delete resolved entry from PendingParentTable\n3. If parent NOT FOUND:\n   a. Write current span to PendingParentTable\n      with TTL = trace timeout window (default 5 min)\n   b. Assembler will resolve or expire on next run\n4. Write span to AgentInvocationTable\n   ConditionExpression: attribute_not_exists(pk)\n   ConditionalCheckFailed = success if content matches\n   ConditionalCheckFailed + diff content = duplicate_event\n5. Upsert AuditTraceTable  (create or update trace row)\n   trace_status: incomplete until Assembler confirms\n6. Write to DecisionEventTable if span.is_decision == true\n7. Write KMS-encrypted raw event to S3 Archive\n   Key: org={o}/env={e}/year={y}/month={m}/day={d}/\n        agent={a}/trace={t}/{span_id}-{event_hash}.json\n8. If agent_id NOT in registry:\n   Write governance.violation + SNS unregistered_agent alert\n   (event is still stored — never rejected)" as lnk_v #E8EAF6
+}
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' EVENTBRIDGE SCHEDULER + TRACE ASSEMBLER
+' ═══════════════════════════════════════════════════════════════════════════════
+
+component "<b>EventBridge Scheduler</b>\ndev = 2 min  |  staging = 5 min\nprod = 5 min\nPer-org configurable: 1–60 min\nRate expression per environment" as eb #E8EAF6
+
+package "<b>Trace Assembler Lambda</b>  Python 3.12  •  EventBridge trigger  •  scheduled" as asm_pkg #EDE7F6 {
+
+    component "<b>handler.py</b>  —  Entry Point & Wiring\n\nLambda handler(event, context)\nWire: assembler.TraceAssembler → run()\nMax execution time: 5 min (Lambda timeout)\nMetrics emitted to CloudWatch on completion" as asm_h #E8EAF6
+
+    component "<b>assembler.py</b>  —  Trace Assembly State Machine\n\n1. Query AuditTraceTable for traces with\n   status = 'incomplete' past timeout window\n2. For each timed-out incomplete trace:\n   a. Transition status: incomplete → broken_chain\n   b. Detect causal gaps (spans with no parent link)\n   c. Insert synthetic uninstrumented_boundary span\n      at each identified gap in the chain\n   d. Enforce max span depth = 50\n      Flag traces exceeding depth with violation event\n   e. Expire PendingParentTable TTL entries for trace\n   f. Write governance.violation to GovernanceViolationTable\n      violation_type: broken_chain\n   g. Emit SNS broken_chain alert (org_id, audit_trace_id)\n3. For traces with all spans linked and no gaps:\n   Transition status: incomplete → complete\n4. Handle orphaned events (missing audit_trace_id):\n   Status set to 'orphaned' + governance.violation emitted\n   (events stored and never rejected)\n5. Emit per-org CloudWatch metrics:\n   traces_completed · traces_broken · chains_assembled\n   avg_assembly_latency_ms · violations_emitted" as asm_v #E8EAF6
+}
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' REGISTRY READ PATH
+' ═══════════════════════════════════════════════════════════════════════════════
+
+database "<b>AgentRegistryTable</b>\nvia DAX (60s TTL cache)\nRegistry lookup on every validated event\nPrevents registry becoming throughput bottleneck\nEndpoint from SSM Parameter Store" as reg_dax #FFF9C4
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' STORE WRITE TARGETS (owned by agent-inspector-store)
+' ═══════════════════════════════════════════════════════════════════════════════
+
+rectangle "<b>agent-inspector-store</b>  (owned externally, ARNs from SSM)" as store_zone #F1F8E9 {
+
+    database "<b>AgentInvocationTable</b>\npk: org_id#audit_trace_id\nsk: span_id\nConditional writes (idempotent)\nOne item per span" as ddb_inv
+
+    database "<b>AuditTraceTable</b>\npk: org_id  sk: audit_trace_id\ntrace_status:\n  incomplete | complete |\n  broken_chain | orphaned" as ddb_trc
+
+    database "<b>DecisionEventTable</b>\npk: agent_id\nsk: span_id#decision_seq\nExplicit decision points only\n(is_decision == true)" as ddb_dec
+
+    database "<b>PendingParentTable</b>\nOut-of-order span buffer\nTTL attribute (auto-expire)\nResolved by TraceLinker\nExpired by Assembler" as ddb_pnd
+
+    database "<b>GovernanceViolationTable</b>\npk: org_id\nsk: violation_time_utc#event_id\nAll violation events:\nbroken_chain · orphaned ·\nunregistered_agent · depth_exceeded" as ddb_vio
+
+    storage "<b>S3 Archive</b>\nWORM · Object Lock ≥ 24h\nHive-partitioned Athena-ready\nKMS-encrypted (org-scoped key)\nSource of truth:\n  DynamoDB reconstructable from S3" as s3_arch
+}
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' ERROR PATHS
+' ═══════════════════════════════════════════════════════════════════════════════
+
+storage "<b>Quarantine S3 Bucket</b>\nInvalid events only\nNever deleted — forensic record\n+ SNS alert on every write\nKey: quarantine/{date}/{event_id}.json" as quar_s3 #FFEBEE
+
+storage "<b>DLQ Forensic S3  (pipeline-failures/)</b>\nDLQ events copied here for audit\nNever purged\nForensic evidence of processing failures" as dlq_s3 #FFEBEE
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' OBSERVABILITY
+' ═══════════════════════════════════════════════════════════════════════════════
+
+component "<b>SNS Alert Topics</b>\n\nbroken_chain        — audit_trace_id affected\ngovernance.violation — violation type + org_id\nquarantine          — invalid event ref\nschema_sunset       — agent version near sunset\nunregistered_agent  — agent_id + account_id" as sns #FCE4EC
+
+component "<b>CloudWatch</b>\nMetrics  +  Logs  +  X-Ray\n\nevents_received_total  (per org)\nevents_validated       (per org)\nevents_quarantined     (per org)\ndlq_depth              (alarm: > 0)\npipeline_latency_p95   (alarm: > 60s)\nassembly_run_duration_ms" as cw #E0F2F1
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' EDGES
+' ═══════════════════════════════════════════════════════════════════════════════
+
+' Ingest path
+src_s3 --> sqs : S3 event notification\n(native S3 format  •  cross-account)
+sqs --> val_h : triggers (batch 10)
+sqs -[#CC0000]-> dlq : retries exhausted\n(>= 4 attempts)
+dlq -[#CC0000]-> dlq_s3 : <color:#CC0000>forensic copy</color>
+
+' Validation internal
+val_h --> val_v : process record
+val_v ..> reg_dax : account_id cross-check\n+ unregistered check
+val_v -[#CC0000]-> quar_s3 : <color:#CC0000>invalid event\n(hash mismatch / schema fail)</color>
+val_v --> sns : quarantine alert
+
+' Validation to TraceLinker (via internal SQS — same pipeline)
+val_v --> lnk_h : validated event
+
+' TraceLinker internal
+lnk_h --> lnk_v : process span
+
+lnk_v --> ddb_pnd : pending parent\nbuffer write/read
+lnk_v --> ddb_inv : put_item\n(conditional)
+lnk_v --> ddb_trc : upsert trace row
+lnk_v --> ddb_dec : decision point\n(if is_decision)
+lnk_v --> s3_arch : KMS-encrypted\nraw event archive
+lnk_v --> sns : unregistered_agent alert
+
+' Assembler trigger
+eb --> asm_h : scheduled trigger\n(rate expression)
+asm_h --> asm_v : run assembly
+
+asm_v --> ddb_trc : update trace_status
+asm_v --> ddb_vio : governance.violation event
+asm_v --> ddb_pnd : expire timed-out entries
+asm_v --> sns : broken_chain alert
+asm_v --> cw : per-org metrics
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' NOTES
+' ═══════════════════════════════════════════════════════════════════════════════
+
+note bottom of val_v
+  <b>Partial batch failure</b>
+  Lambda SQS trigger supports partial batch responses.
+  Failed record item identifiers are returned individually.
+  Only failed records are retried — not the whole batch.
+  Prevents one bad event blocking the entire SQS batch.
+end note
+
+note bottom of lnk_v
+  <b>Idempotency contract</b>
+  All DynamoDB writes use ConditionExpression: attribute_not_exists(pk).
+  ConditionalCheckFailedException + matching content → treated as success.
+  ConditionalCheckFailedException + different content → duplicate_event record.
+  S3 archive writes use deterministic key (span_id + event_hash) → safe to retry.
+end note
+
+note bottom of asm_v
+  <b>Orphaned event handling</b>
+  If audit_trace_id is missing or malformed:
+    Store event with trace_status = 'orphaned'
+    Emit governance.violation (type: missing_trace_id)
+    Emit SNS alert to owning org
+  Events are NEVER rejected — forensic record must be preserved.
+end note
+
+@enduml

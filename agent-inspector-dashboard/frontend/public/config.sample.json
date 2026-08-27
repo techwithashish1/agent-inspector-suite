@@ -1,0 +1,6 @@
+{
+  "_comment": "Copy to config.json (same folder) and fill in per environment. Not committed - see .gitignore. Deployed to the S3 bucket root alongside the built assets; the app fetches /config.json at startup, so the same build works across dev/staging/prod by swapping this file, no rebuild needed.",
+  "apiBaseUrl": "https://xxxxxxxxxx.execute-api.us-east-1.amazonaws.com/dev",
+  "apiKey": "REPLACE_WITH_API_GATEWAY_KEY_VALUE",
+  "environmentLabel": "dev"
+}

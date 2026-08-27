@@ -1,0 +1,97 @@
+{
+  "Comment": "Ingest S3 file and project data into DynamoDB tables",
+  "StartAt": "WrapInput",
+  "States": {
+    "WrapInput": {
+      "Type": "Pass",
+      "Parameters": {
+        "event.$": "$"
+      },
+      "ResultPath": "$",
+      "Next": "ReadAndValidate"
+    },
+    "ReadAndValidate": {
+      "Type": "Task",
+      "Resource": "${ReadAndValidateFunctionArn}",
+      "ResultPath": "$.read",
+      "Next": "ForEachRecord"
+    },
+    "ForEachRecord": {
+      "Type": "Map",
+      "ItemsPath": "$.read.records",
+      "ResultPath": "$.record_results",
+      "MaxConcurrency": 10,
+      "Parameters": {
+        "record.$": "$$.Map.Item.Value",
+        "meta.$": "$.read.meta"
+      },
+      "Iterator": {
+        "StartAt": "RouteRecord",
+        "States": {
+          "RouteRecord": {
+            "Type": "Task",
+            "Resource": "${RouteRecordFunctionArn}",
+            "ResultPath": "$.route",
+            "Next": "WriteAgentInvocation"
+          },
+          "WriteAgentInvocation": {
+            "Type": "Task",
+            "Resource": "${WriteAgentInvocationFunctionArn}",
+            "ResultPath": "$.agentInvocation",
+            "Next": "UpsertAuditTrace"
+          },
+          "UpsertAuditTrace": {
+            "Type": "Task",
+            "Resource": "${UpsertAuditTraceFunctionArn}",
+            "ResultPath": "$.auditTrace",
+            "Next": "HasDecision"
+          },
+          "HasDecision": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.route.should_write_decision",
+                "BooleanEquals": true,
+                "Next": "WriteDecisionEvent"
+              }
+            ],
+            "Default": "HasViolation"
+          },
+          "WriteDecisionEvent": {
+            "Type": "Task",
+            "Resource": "${WriteDecisionEventFunctionArn}",
+            "ResultPath": "$.decision",
+            "Next": "HasViolation"
+          },
+          "HasViolation": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.route.should_write_violation",
+                "BooleanEquals": true,
+                "Next": "WriteGovernanceViolation"
+              }
+            ],
+            "Default": "RecordDone"
+          },
+          "WriteGovernanceViolation": {
+            "Type": "Task",
+            "Resource": "${WriteGovernanceViolationFunctionArn}",
+            "ResultPath": "$.violation",
+            "Next": "RecordDone"
+          },
+          "RecordDone": {
+            "Type": "Succeed"
+          }
+        }
+      },
+      "Next": "FinalizeFile"
+    },
+    "FinalizeFile": {
+      "Type": "Task",
+      "Resource": "${FinalizeFileFunctionArn}",
+      "ResultPath": "$.finalize",
+      "End": true
+    }
+  }
+}

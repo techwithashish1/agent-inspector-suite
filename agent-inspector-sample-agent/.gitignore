@@ -1,0 +1,72 @@
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+*.egg-info/
+
+# AgentCore generated/build artifacts (vendored deps, compiled staging bundles, CLI cache)
+agentcore/.cache/
+agentcore/.cli/
+agentcore/langgraph_support_agent/
+agentcore/*.zip
+agentcore/cdk/cdk.out/
+agentcore/cdk/node_modules/
+agentcore/cdk/dist/
+
+# AgentCore config that holds real per-deployment values (account id, bucket names, etc.)
+# Real values stay local; commit a *.sample.json / document the shape instead.
+agentcore/agentcore.json
+agentcore/aws-targets.json
+agentcore/aws-targets.local.json
+agentcore/agentcore.local.json
+agentcore/deployed-state.json
+
+# Local deployment-only overrides/state
+deploy/agentcore/.env
+deploy/agentcore/.env.*
+deploy/agentcore/*.override.yml
+deploy/agentcore/*.override.yaml
+deploy/agentcore/*.zip
+deploy/agentcore/*.tar
+deploy/agentcore/*.tar.gz
+
+# Local SDK wheel handoff artifacts
+vendor/wheels/*.whl
+
+# Local credentials and cert material
+.aws/
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+# Local editor settings
+.vscode/
+.claude/
+.idea/
+
+# OS/editor/temp artifacts
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.tmp
+*.temp
+*.swp
+*.swo
+
+# Logs and coverage outputs
+*.log
+htmlcov/
+coverage.xml
+
+# Dependencies / CDK asset staging
+node_modules/
+.cdk.staging
+cdk.out
+
+.venv/
+venv/

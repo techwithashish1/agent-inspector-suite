@@ -1,0 +1,214 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Private API Gateway + Lambda implementation for Agent Inspector data queries
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: dev
+  ApiName:
+    Type: String
+    Default: agent-inspector-external-api
+  LambdaRuntime:
+    Type: String
+    Default: python3.13
+  AuditTraceTableName:
+    Type: String
+    Default: agent-inspector-data-store-audit-trace
+  AgentInvocationTableName:
+    Type: String
+    Default: agent-inspector-data-store-agent-invocation
+  DecisionEventTableName:
+    Type: String
+    Default: agent-inspector-data-store-decision-event
+  GovernanceViolationTableName:
+    Type: String
+    Default: agent-inspector-data-store-governance-violation
+  AllowedCallerRoleArn:
+    Type: String
+    Default: arn:aws:iam::123456789012:role/agent-inspector-api-consumer-role
+  
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 512
+    Runtime: !Ref LambdaRuntime
+    Environment:
+      Variables:
+        AUDIT_TRACE_TABLE_NAME: !Ref AuditTraceTableName
+        AGENT_INVOCATION_TABLE_NAME: !Ref AgentInvocationTableName
+        DECISION_EVENT_TABLE_NAME: !Ref DecisionEventTableName
+        GOVERNANCE_VIOLATION_TABLE_NAME: !Ref GovernanceViolationTableName
+        DEPLOYMENT_REGION: !Ref AWS::Region
+
+Resources:
+  AgentInspectorApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Ref ApiName
+      StageName: !Ref EnvironmentName
+      OpenApiVersion: 3.0.1
+      DefinitionBody:
+        Fn::Transform:
+          Name: AWS::Include
+          Parameters:
+            Location: ./openapi.yaml
+      Auth:
+        ApiKeyRequired: true
+        DefaultAuthorizer: AWS_IAM
+  
+  ApiKeyResource:
+    Type: "AWS::ApiGateway::ApiKey"
+    Properties:
+      Name: !Sub '${ApiName}-key'
+      Enabled: true
+
+  ApiUsagePlan:
+    Type: AWS::ApiGateway::UsagePlan
+    Properties:
+      UsagePlanName: !Sub '${ApiName}-usage-plan'
+      ApiStages:
+        - ApiId: !Ref AgentInspectorApi
+          Stage: !Ref AgentInspectorApi.Stage
+
+  ApiUsagePlanKey:
+    Type: AWS::ApiGateway::UsagePlanKey
+    Properties:
+      KeyId: !Ref ApiKeyResource
+      KeyType: API_KEY
+      UsagePlanId: !Ref ApiUsagePlan
+
+  AuditTraceFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src
+      Handler: audit_traces.app.lambda_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AuditTraceTableName
+      Events:
+        ListAuditTraces:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AgentInspectorApi
+            Path: /audit-traces
+            Method: get
+        GetAuditTrace:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AgentInspectorApi
+            Path: /audit-traces/{trace_id}
+            Method: get
+        GetAuditTracesByTransaction:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AgentInspectorApi
+            Path: /audit-traces/by-transaction/{transaction_id}
+            Method: get
+
+  InvocationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src
+      Handler: invocations.app.lambda_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AgentInvocationTableName
+      Events:
+        GetInvocationsByTrace:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AgentInspectorApi
+            Path: /invocations/by-trace/{trace_id}
+            Method: get
+        GetInvocationsByAgent:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AgentInspectorApi
+            Path: /invocations/by-agent/{agent_id}
+            Method: get
+        GetInvocationsBySession:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AgentInspectorApi
+            Path: /invocations/by-session/{session_id}
+            Method: get
+        GetInvocationsByTransaction:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AgentInspectorApi
+            Path: /invocations/by-transaction/{transaction_id}
+            Method: get
+        GetInvocationsByTeam:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AgentInspectorApi
+            Path: /invocations/by-team/{org_id}/{team_id}
+            Method: get
+
+  DecisionFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src
+      Handler: decisions.app.lambda_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref DecisionEventTableName
+      Events:
+        GetDecisionsByTrace:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AgentInspectorApi
+            Path: /decisions/by-trace/{trace_id}
+            Method: get
+        GetDecisionsByOrgEnv:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AgentInspectorApi
+            Path: /decisions/by-org-env/{org_id}/{env}
+            Method: get
+
+  ViolationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src
+      Handler: violations.app.lambda_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref GovernanceViolationTableName
+      Events:
+        ListViolations:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AgentInspectorApi
+            Path: /violations
+            Method: get
+        GetViolationsByType:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AgentInspectorApi
+            Path: /violations/by-type/{org_id}/{violation_type}
+            Method: get
+        GetViolationsByTeam:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AgentInspectorApi
+            Path: /violations/by-team/{org_id}/{team_id}
+            Method: get
+
+Outputs:
+  ApiEndpoint:
+    Description: Private API Gateway endpoint URL
+    Value: !Sub 'https://${AgentInspectorApi}.execute-api.${AWS::Region}.amazonaws.com/${EnvironmentName}'
+  AuditTraceFunctionName:
+    Description: Audit Trace Lambda function name
+    Value: !Ref AuditTraceFunction
+  InvocationFunctionName:
+    Description: Invocation Lambda function name
+    Value: !Ref InvocationFunction
+  DecisionFunctionName:
+    Description: Decision Lambda function name
+    Value: !Ref DecisionFunction
+  ViolationFunctionName:
+    Description: Violation Lambda function name
+    Value: !Ref ViolationFunction

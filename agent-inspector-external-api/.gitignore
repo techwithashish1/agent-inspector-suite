@@ -1,0 +1,58 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+
+# Testing / tooling
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+
+# IDE
+.vscode/
+.claude/
+.github/*
+
+# Local env and secrets
+.env
+.env.*
+!.env.example
+.aws/
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+# OS/editor/temp artifacts
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+*.tmp
+*.temp
+*.swp
+*.swo
+
+# Logs and coverage outputs
+*.log
+htmlcov/
+coverage.xml
+
+# Local release/deployment artifacts
+*.zip
+*.tar
+*.tar.gz
+
+samconfig.toml
+.aws-sam/*

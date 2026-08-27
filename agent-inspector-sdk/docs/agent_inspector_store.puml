@@ -1,0 +1,142 @@
+@startuml agent-inspector-store — Detailed Architecture
+
+' ─── No external includes — renders offline in any PlantUML tool ─────────────
+
+top to bottom direction
+skinparam defaultFontName Arial
+skinparam defaultFontSize 11
+skinparam ArrowThickness 1.5
+skinparam ArrowColor #444444
+skinparam ArrowFontSize 10
+skinparam Padding 6
+skinparam RectangleBorderThickness 1.5
+skinparam ComponentBorderThickness 1.5
+skinparam ComponentFontSize 10
+skinparam DatabaseFontSize 10
+skinparam StorageFontSize 10
+skinparam NoteFontSize 9
+
+skinparam component {
+    BackgroundColor #FFFFFF
+    BorderColor #555599
+}
+skinparam database {
+    BackgroundColor #FFF9C4
+    BorderColor #F9A825
+}
+skinparam storage {
+    BackgroundColor #E8F5E9
+    BorderColor #2E7D32
+}
+
+title <size:16><b>agent-inspector-store</b> — Detailed Storage Architecture</size>\n<size:11><i>CDK IaC only (no application code)  •  Owns all platform storage  •  Exports ARNs via SSM Parameter Store</i></size>
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' CDK STACK
+' ═══════════════════════════════════════════════════════════════════════════════
+
+package "<b>store_stack.py</b>  (CDK Stack)  •  Deployed first in dependency order" as stack #E8F5E9 {
+
+    ' ── KMS ──────────────────────────────────────────────────────────────────
+    component "<b>org_kms_key.py</b>  CDK Construct\n\nAWS KMS Customer Managed Key\nOne key per org_id\nKey policy: org-scoped IAM principals only\nAutomatic key rotation: enabled\nDeletion window: 30 days\nUsed by: all DynamoDB tables + S3 archive + pipeline writes" as kms #FBE9E7
+
+    ' ── DynamoDB Tables ──────────────────────────────────────────────────────
+
+    database "<b>AgentInvocationTable</b>\nCapacity: on-demand (PAY_PER_REQUEST)\nEncryption: KMS (org key)\nPITR: enabled\n\nPrimary Key:\n  pk (S)  org_id#audit_trace_id\n  sk (S)  span_id\n\nGSI-1  TraceIndex\n  pk: audit_trace_id   sk: event_time_utc\n  Fetch all spans for a trace (ordered)\n\nGSI-2  TransactionIndex\n  pk: transaction_id   sk: event_time_utc\n  Fetch all spans for a business transaction\n\nGSI-3  AgentTimeIndex\n  pk: agent_id         sk: event_time_utc\n  Fetch spans per agent + time-range filter\n\nGSI-4  SessionIndex\n  pk: session_id       sk: event_time_utc\n  Fetch spans per session\n\nGSI-5  OrgTeamIndex\n  pk: org_id#team_id   sk: event_time_utc\n  Fetch spans per org/team" as ddb_inv
+
+    database "<b>AuditTraceTable</b>\nCapacity: on-demand\nEncryption: KMS (org key)\nPITR: enabled\n\nPrimary Key:\n  pk (S)  org_id\n  sk (S)  audit_trace_id\n\nKey attributes:\n  trace_status:  complete | incomplete\n                 broken_chain | orphaned\n  span_count  ·  root_span_id\n  start_time_utc  ·  last_event_utc\n\nGSI-1  TransactionTraceIndex\n  pk: transaction_id   sk: audit_trace_id\n  All traces for a given transaction\n\nGSI-2  StatusIndex\n  pk: org_id\n  sk: trace_status#event_time_utc\n  Filter traces by status (broken_chain, etc.)" as ddb_trc
+
+    database "<b>DecisionEventTable</b>\nCapacity: on-demand\nEncryption: KMS (org key)\nPITR: enabled\n\nPrimary Key:\n  pk (S)  agent_id\n  sk (S)  span_id#decision_seq\n\nKey attributes:\n  audit_trace_id  ·  org_id  ·  env\n  action  ·  decision_type\n  inputs_hash  ·  outputs_hash\n  event_time_utc\n  is_redacted (bool)\n\nGSI-1  TraceDecisionIndex\n  pk: audit_trace_id   sk: event_time_utc\n  All decision points within a trace\n\nGSI-2  OrgEnvDecisionIndex\n  pk: org_id#env\n  sk: decision_type#event_time_utc\n  Decisions by type across org + env" as ddb_dec
+
+    database "<b>GovernanceViolationTable</b>\nCapacity: on-demand\nEncryption: KMS (org key)\nPITR: enabled\n\nPrimary Key:\n  pk (S)  org_id\n  sk (S)  violation_time_utc#event_id\n\nKey attributes:\n  violation_type:  broken_chain | orphaned |\n    unregistered_agent | depth_exceeded |\n    hash_mismatch | missing_trace_id\n  severity:  low | medium | high | critical\n  team_id  ·  agent_id  ·  audit_trace_id\n  is_resolved (bool)\n\nGSI-1  ViolationTypeIndex\n  pk: org_id#violation_type\n  sk: violation_time_utc\n  Filter by violation type\n\nGSI-2  TeamViolationIndex\n  pk: org_id#team_id\n  sk: violation_time_utc\n  Filter by team" as ddb_vio
+
+    database "<b>PendingParentTable</b>\nCapacity: on-demand\nEncryption: KMS (org key)\n\nPrimary Key:\n  pk (S)  org_id#audit_trace_id\n  sk (S)  span_id\n\nKey attributes:\n  raw_event_json  (awaiting parent link)\n  ttl (N)  DynamoDB TTL attribute\n    expires at: receive_time + timeout_window\n    Default: 5 min  (dev: 2 min, prod: 5 min)\n    Per-org configurable: 1–60 min\n\nLifecycle:\n  Written by TraceLinker (span with no parent yet)\n  Resolved by TraceLinker (when parent arrives)\n  Expired by DynamoDB TTL (on broken_chain timeout)\n  Assembler reads to detect chains past timeout" as ddb_pnd
+
+    ' ── S3 Archive ───────────────────────────────────────────────────────────
+
+    storage "<b>worm_bucket.py</b>  CDK Construct  —  S3 Archive\n\nObject Lock mode: COMPLIANCE\nRetention: ≥ 24h  (operator-configurable, never reduced)\nVersioning: enabled (required by Object Lock)\nEncryption: SSE-KMS (org-scoped key)\nPublic access: blocked at bucket + account level\n\nObject key pattern (Hive-partitioned, Athena-ready):\n  org={org_id}/env={env}/year={YYYY}/month={MM}/day={DD}/\n  agent={agent_id}/trace={audit_trace_id}/\n  {span_id}-{event_hash_sha256}.json\n\nSource of truth:\n  DynamoDB tables are reconstructable from S3 archive\n  S3 holds the original signed + hashed event payload\n\nAthena query target:\n  Glue crawler can auto-discover schema from Hive prefix\n  Parquet conversion optional (future optimisation)" as s3_arch
+
+    ' ── Quarantine & DLQ S3 ──────────────────────────────────────────────────
+
+    storage "<b>Quarantine S3 Bucket</b>\nInvalid events — forensic retention\nNever deleted (no lifecycle rule)\nObject Lock: GOVERNANCE mode\nKey: quarantine/{org_id}/{date}/{event_id}.json\n+ SNS alert on every write" as quar_s3 #FFEBEE
+
+    storage "<b>pipeline-failures/ S3</b>\nDLQ forensic record\nCopy of every event that exhausted SQS retries\nNever purged\nKey: pipeline-failures/{date}/{message_id}.json" as dlq_s3 #FFEBEE
+
+    ' ── SSM Parameter Store Exports ──────────────────────────────────────────
+
+    component "<b>SSM Parameter Store  —  Stack Outputs</b>\n\nPublished by store_stack.py on deploy\nRead at CDK synth time by downstream stacks:\n\n/agent-inspector/{env}/store/table/invocation-arn\n/agent-inspector/{env}/store/table/trace-arn\n/agent-inspector/{env}/store/table/decision-arn\n/agent-inspector/{env}/store/table/violation-arn\n/agent-inspector/{env}/store/table/pending-parent-arn\n/agent-inspector/{env}/store/s3/archive-bucket-name\n/agent-inspector/{env}/store/s3/archive-bucket-arn\n/agent-inspector/{env}/store/kms/org-key-arn\n\nConsumers:\n  agent-inspector-pipeline  (write path)\n  agent-inspector-api       (read path)" as ssm #FFF8E1
+}
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' CONSUMERS (external, read ARNs from SSM)
+' ═══════════════════════════════════════════════════════════════════════════════
+
+component "<b>agent-inspector-pipeline</b>\nWrite path\nTraceLinker Lambda\nTrace Assembler Lambda" as pipeline_consumer #EDE7F6
+
+component "<b>agent-inspector-api</b>\nRead path\nFastAPI Lambda\n(read-only — no writes)" as api_consumer #FFF3E0
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' EDGES
+' ═══════════════════════════════════════════════════════════════════════════════
+
+kms ..[#E65100]..> ddb_inv    : <color:#E65100>encrypts</color>
+kms ..[#E65100]..> ddb_trc    : <color:#E65100>encrypts</color>
+kms ..[#E65100]..> ddb_dec    : <color:#E65100>encrypts</color>
+kms ..[#E65100]..> ddb_vio    : <color:#E65100>encrypts</color>
+kms ..[#E65100]..> ddb_pnd    : <color:#E65100>encrypts</color>
+kms ..[#E65100]..> s3_arch    : <color:#E65100>encrypts</color>
+
+ssm --> pipeline_consumer : ARNs resolved\nat CDK synth time
+ssm --> api_consumer      : ARNs resolved\nat CDK synth time
+
+pipeline_consumer --> ddb_inv  : write spans
+pipeline_consumer --> ddb_trc  : write / update traces
+pipeline_consumer --> ddb_dec  : write decision events
+pipeline_consumer --> ddb_vio  : write violations
+pipeline_consumer --> ddb_pnd  : buffer / expire spans
+pipeline_consumer --> s3_arch  : archive raw events
+
+api_consumer --> ddb_inv  : read / query spans
+api_consumer --> ddb_trc  : read / query traces
+api_consumer --> ddb_vio  : read violations
+api_consumer --> s3_arch  : raw span fetch + hash verify
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' NOTES
+' ═══════════════════════════════════════════════════════════════════════════════
+
+note right of ddb_inv
+  <b>Hot partition mitigation</b>
+  PK is org_id#audit_trace_id — not agent_id.
+  High-volume agents spread writes across many trace
+  partitions rather than concentrating on one agent_id
+  partition. Eliminates agent hot-key problem.
+end note
+
+note right of s3_arch
+  <b>Immutability guarantee</b>
+  Object Lock COMPLIANCE mode means no one —
+  including AWS root account — can delete events
+  before the retention period expires.
+  Retention period can be increased but never decreased.
+  This is the forensic tamper-evidence foundation.
+end note
+
+note right of ddb_pnd
+  <b>TTL-based broken_chain detection</b>
+  TTL attribute expiry triggers DynamoDB stream.
+  Assembler Lambda also queries for spans past
+  the timeout window on its schedule.
+  Two-path detection ensures no span is permanently stuck.
+end note
+
+note bottom of ssm
+  <b>Deployment constraint</b>
+  agent-inspector-store must be deployed FIRST.
+  All downstream stacks (pipeline, api, registry) read
+  SSM params at CDK synth time — if params don't exist,
+  cdk synth fails with a descriptive error.
+  Deploy order: store → registry → pipeline → api → app
+end note
+
+@enduml

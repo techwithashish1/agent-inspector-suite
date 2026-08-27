@@ -1,0 +1,146 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Agent Inspector Dashboard API - independent FastAPI/Lambda backend that
+  reads the agent-inspector DynamoDB tables directly and serves aggregated
+  views (org/team/trace/session lookups, single-click full-flow) for the
+  dashboard UI. Deployed as its own stack; does not depend on or modify the
+  agent-inspector-external-api stack.
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: dev
+  ApiName:
+    Type: String
+    Default: agent-inspector-dashboard-api
+  LambdaRuntime:
+    Type: String
+    Default: python3.13
+  AuditTraceTableName:
+    Type: String
+    Default: agent-inspector-data-store-audit-trace
+  AgentInvocationTableName:
+    Type: String
+    Default: agent-inspector-data-store-agent-invocation
+  DecisionEventTableName:
+    Type: String
+    Default: agent-inspector-data-store-decision-event
+  GovernanceViolationTableName:
+    Type: String
+    Default: agent-inspector-data-store-governance-violation
+  RawEventBucketName:
+    Type: String
+    Default: ""
+    Description: >
+      Optional. Name of the S3 archive bucket holding canonical raw event
+      JSON (docs/dynamodb-ingestion-design.md). Leave blank to disable the
+      /events/raw deep-drilldown endpoint.
+  AllowedOrigin:
+    Type: String
+    Default: "*"
+    Description: >
+      CORS origin allowed to call this API, e.g. https://dashboard.example.com
+      or an S3/CloudFront URL. Use "*" only for local development.
+
+Conditions:
+  HasRawEventBucket: !Not [!Equals [!Ref RawEventBucketName, ""]]
+
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 512
+    Runtime: !Ref LambdaRuntime
+    Environment:
+      Variables:
+        AUDIT_TRACE_TABLE_NAME: !Ref AuditTraceTableName
+        AGENT_INVOCATION_TABLE_NAME: !Ref AgentInvocationTableName
+        DECISION_EVENT_TABLE_NAME: !Ref DecisionEventTableName
+        GOVERNANCE_VIOLATION_TABLE_NAME: !Ref GovernanceViolationTableName
+        RAW_EVENT_BUCKET_NAME: !Ref RawEventBucketName
+        CORS_ALLOWED_ORIGIN: !Ref AllowedOrigin
+
+Resources:
+  AgentInspectorDashboardApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Ref ApiName
+      StageName: !Ref EnvironmentName
+      Cors:
+        AllowMethods: "'GET,OPTIONS'"
+        AllowHeaders: "'Content-Type,x-api-key'"
+        AllowOrigin: !Sub "'${AllowedOrigin}'"
+
+  ApiKeyResource:
+    Type: AWS::ApiGateway::ApiKey
+    Properties:
+      Name: !Sub '${ApiName}-key'
+      Enabled: true
+
+  ApiUsagePlan:
+    Type: AWS::ApiGateway::UsagePlan
+    Properties:
+      UsagePlanName: !Sub '${ApiName}-usage-plan'
+      ApiStages:
+        - ApiId: !Ref AgentInspectorDashboardApi
+          Stage: !Ref AgentInspectorDashboardApi.Stage
+
+  ApiUsagePlanKey:
+    Type: AWS::ApiGateway::UsagePlanKey
+    Properties:
+      KeyId: !Ref ApiKeyResource
+      KeyType: API_KEY
+      UsagePlanId: !Ref ApiUsagePlan
+
+  DashboardApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src
+      Handler: dashboard_api.main.handler
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref AuditTraceTableName
+        - DynamoDBReadPolicy:
+            TableName: !Ref AgentInvocationTableName
+        - DynamoDBReadPolicy:
+            TableName: !Ref DecisionEventTableName
+        - DynamoDBReadPolicy:
+            TableName: !Ref GovernanceViolationTableName
+        - !If
+          - HasRawEventBucket
+          - S3ReadPolicy:
+              BucketName: !Ref RawEventBucketName
+          - !Ref AWS::NoValue
+      Events:
+        Root:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AgentInspectorDashboardApi
+            Path: /
+            Method: ANY
+            Auth:
+              ApiKeyRequired: true
+        Proxy:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AgentInspectorDashboardApi
+            Path: /{proxy+}
+            Method: ANY
+            Auth:
+              ApiKeyRequired: true
+
+Outputs:
+  ApiEndpoint:
+    Description: Dashboard API Gateway endpoint URL
+    Value: !Sub 'https://${AgentInspectorDashboardApi}.execute-api.${AWS::Region}.amazonaws.com/${EnvironmentName}'
+  ApiId:
+    Description: Dashboard API Gateway REST API id
+    Value: !Ref AgentInspectorDashboardApi
+  ApiKeyResourceId:
+    Description: >
+      API key resource id - fetch the key value with:
+      aws apigateway get-api-key --api-key <this-id> --include-value
+    Value: !Ref ApiKeyResource
+  DashboardApiFunctionName:
+    Description: Dashboard API Lambda function name
+    Value: !Ref DashboardApiFunction

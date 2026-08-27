@@ -1,0 +1,1235 @@
+openapi: 3.0.1
+info:
+  title: Agent Inspector External API
+  description: |
+    Private API for querying agent inspection data across audit traces, invocations, decisions, and governance violations.
+    
+    **Access Control**: This API is accessible only through API Gateway VPC endpoint by the IAM role `agent-inspector-api-consumer-role`.
+  version: 1.0.0
+  contact:
+    name: Agent Inspector Team
+
+servers:
+  - url: https://api.agent-inspector.internal
+    description: Public API (temporary)
+
+tags:
+  - name: Audit Traces
+    description: Query audit trace summaries (trigger/run level)
+  - name: Agent Invocations
+    description: Query span-level event data from invocations
+  - name: Decision Events
+    description: Query explicit decision points and analytics
+  - name: Governance Violations
+    description: Query policy and integrity violations
+
+paths:
+  /audit-traces:
+    get:
+      tags:
+        - Audit Traces
+      summary: List audit traces by organization
+      operationId: listAuditTraces
+      description: Retrieves a paginated list of audit traces for an organization, optionally filtered by status.
+      parameters:
+        - name: org_id
+          in: query
+          required: true
+          description: Organization identifier
+          schema:
+            type: string
+        - name: trace_status
+          in: query
+          required: false
+          description: Filter by trace status (complete, incomplete, broken_chain, orphaned)
+          schema:
+            type: string
+            enum:
+              - complete
+              - incomplete
+              - broken_chain
+              - orphaned
+        - name: start_time
+          in: query
+          required: false
+          description: Filter by start time (ISO 8601 format)
+          schema:
+            type: string
+            format: date-time
+        - name: end_time
+          in: query
+          required: false
+          description: Filter by end time (ISO 8601 format)
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of results to return (1-100)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: next_token
+          in: query
+          required: false
+          description: Pagination token from previous response
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Successfully retrieved audit traces
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditTraceListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-amazon-apigateway-integration:
+        type: "aws_proxy"
+        httpMethod: "POST"
+        uri: 
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AuditTraceFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+
+  /audit-traces/{trace_id}:
+    get:
+      tags:
+        - Audit Traces
+      summary: Get audit trace by ID
+      operationId: getAuditTrace
+      description: Retrieves detailed information about a specific audit trace including span count and status.
+      parameters:
+        - name: org_id
+          in: query
+          required: true
+          description: Organization identifier
+          schema:
+            type: string
+        - name: trace_id
+          in: path
+          required: true
+          description: Audit trace identifier
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Successfully retrieved audit trace
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditTrace'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-amazon-apigateway-integration:
+        type: "aws_proxy"
+        httpMethod: "POST"
+        uri: 
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AuditTraceFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+
+
+  /audit-traces/by-transaction/{transaction_id}:
+    get:
+      tags:
+        - Audit Traces
+      summary: List audit traces by transaction
+      operationId: getAuditTracesByTransaction
+      description: Retrieves all audit traces associated with a specific transaction.
+      parameters:
+        - name: transaction_id
+          in: path
+          required: true
+          description: Transaction identifier
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of results to return (1-100)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: next_token
+          in: query
+          required: false
+          description: Pagination token from previous response
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Successfully retrieved traces
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditTraceListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-amazon-apigateway-integration:
+        type: "aws_proxy"
+        httpMethod: "POST"
+        uri: 
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AuditTraceFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+
+
+  /invocations/by-trace/{trace_id}:
+    get:
+      tags:
+        - Agent Invocations
+      summary: Get all invocation events for a trace
+      operationId: getInvocationsByTrace
+      description: Retrieves all span-level invocation events for a specific audit trace, ordered by event time.
+      parameters:
+        - name: org_id
+          in: query
+          required: true
+          description: Organization identifier
+          schema:
+            type: string
+        - name: trace_id
+          in: path
+          required: true
+          description: Audit trace identifier
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of results to return (1-100)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: next_token
+          in: query
+          required: false
+          description: Pagination token from previous response
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Successfully retrieved invocation events
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvocationEventListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-amazon-apigateway-integration:
+        type: "aws_proxy"
+        httpMethod: "POST"
+        uri: 
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${InvocationFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+
+
+  /invocations/by-agent/{agent_id}:
+    get:
+      tags:
+        - Agent Invocations
+      summary: Get invocation events by agent
+      operationId: getInvocationsByAgent
+      description: Retrieves all invocation events for a specific agent, ordered by event time.
+      parameters:
+        - name: agent_id
+          in: path
+          required: true
+          description: Agent identifier
+          schema:
+            type: string
+        - name: start_time
+          in: query
+          required: false
+          description: Filter by start time (ISO 8601 format)
+          schema:
+            type: string
+            format: date-time
+        - name: end_time
+          in: query
+          required: false
+          description: Filter by end time (ISO 8601 format)
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of results to return (1-100)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: next_token
+          in: query
+          required: false
+          description: Pagination token from previous response
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Successfully retrieved invocation events
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvocationEventListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-amazon-apigateway-integration:
+        type: "aws_proxy"
+        httpMethod: "POST"
+        uri: 
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${InvocationFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+
+  /invocations/by-session/{session_id}:
+    get:
+      tags:
+        - Agent Invocations
+      summary: Get invocation events by session
+      operationId: getInvocationsBySession
+      description: Retrieves all invocation events for a specific session, ordered by event time.
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          description: Session identifier
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of results to return (1-100)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: next_token
+          in: query
+          required: false
+          description: Pagination token from previous response
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Successfully retrieved invocation events
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvocationEventListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-amazon-apigateway-integration:
+        type: "aws_proxy"
+        httpMethod: "POST"
+        uri: 
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${InvocationFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+
+  /invocations/by-transaction/{transaction_id}:
+    get:
+      tags:
+        - Agent Invocations
+      summary: Get invocation events by transaction
+      operationId: getInvocationsByTransaction
+      description: Retrieves all invocation events for a specific transaction, ordered by event time.
+      parameters:
+        - name: transaction_id
+          in: path
+          required: true
+          description: Transaction identifier
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of results to return (1-100)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: next_token
+          in: query
+          required: false
+          description: Pagination token from previous response
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Successfully retrieved invocation events
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvocationEventListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-amazon-apigateway-integration:
+        type: "aws_proxy"
+        httpMethod: "POST"
+        uri: 
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${InvocationFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+
+  /invocations/by-team/{org_id}/{team_id}:
+    get:
+      tags:
+        - Agent Invocations
+      summary: Get invocation events by organization and team
+      operationId: getInvocationsByTeam
+      description: Retrieves all invocation events for a specific team within an organization, ordered by event time.
+      parameters:
+        - name: org_id
+          in: path
+          required: true
+          description: Organization identifier
+          schema:
+            type: string
+        - name: team_id
+          in: path
+          required: true
+          description: Team identifier
+          schema:
+            type: string
+        - name: start_time
+          in: query
+          required: false
+          description: Filter by start time (ISO 8601 format)
+          schema:
+            type: string
+            format: date-time
+        - name: end_time
+          in: query
+          required: false
+          description: Filter by end time (ISO 8601 format)
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of results to return (1-100)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: next_token
+          in: query
+          required: false
+          description: Pagination token from previous response
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Successfully retrieved invocation events
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvocationEventListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-amazon-apigateway-integration:
+        type: "aws_proxy"
+        httpMethod: "POST"
+        uri: 
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${InvocationFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+
+  /decisions/by-trace/{trace_id}:
+    get:
+      tags:
+        - Decision Events
+      summary: Get decision events by trace
+      operationId: getDecisionsByTrace
+      description: Retrieves all explicit decision events for a specific audit trace, ordered by event time.
+      parameters:
+        - name: trace_id
+          in: path
+          required: true
+          description: Audit trace identifier
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of results to return (1-100)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: next_token
+          in: query
+          required: false
+          description: Pagination token from previous response
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Successfully retrieved decision events
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DecisionEventListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-amazon-apigateway-integration:
+        type: "aws_proxy"
+        httpMethod: "POST"
+        uri: 
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${DecisionFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+
+  /decisions/by-org-env/{org_id}/{env}:
+    get:
+      tags:
+        - Decision Events
+      summary: Get decision events by organization and environment
+      operationId: getDecisionsByOrgEnv
+      description: Retrieves all decision events for a specific organization and environment, optionally filtered by decision type.
+      parameters:
+        - name: org_id
+          in: path
+          required: true
+          description: Organization identifier
+          schema:
+            type: string
+        - name: env
+          in: path
+          required: true
+          description: Environment identifier
+          schema:
+            type: string
+        - name: decision_type
+          in: query
+          required: false
+          description: Filter by decision type
+          schema:
+            type: string
+        - name: start_time
+          in: query
+          required: false
+          description: Filter by start time (ISO 8601 format)
+          schema:
+            type: string
+            format: date-time
+        - name: end_time
+          in: query
+          required: false
+          description: Filter by end time (ISO 8601 format)
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of results to return (1-100)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: next_token
+          in: query
+          required: false
+          description: Pagination token from previous response
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Successfully retrieved decision events
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DecisionEventListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-amazon-apigateway-integration:
+        type: "aws_proxy"
+        httpMethod: "POST"
+        uri: 
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${DecisionFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+
+  /violations:
+    get:
+      tags:
+        - Governance Violations
+      summary: List violations by organization
+      operationId: listViolations
+      description: Retrieves a paginated list of governance violations for an organization, optionally filtered by type and resolution status.
+      parameters:
+        - name: org_id
+          in: query
+          required: true
+          description: Organization identifier
+          schema:
+            type: string
+        - name: violation_type
+          in: query
+          required: false
+          description: Filter by violation type
+          schema:
+            type: string
+        - name: is_resolved
+          in: query
+          required: false
+          description: Filter by resolution status (true/false)
+          schema:
+            type: boolean
+        - name: start_time
+          in: query
+          required: false
+          description: Filter by start time (ISO 8601 format)
+          schema:
+            type: string
+            format: date-time
+        - name: end_time
+          in: query
+          required: false
+          description: Filter by end time (ISO 8601 format)
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of results to return (1-100)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: next_token
+          in: query
+          required: false
+          description: Pagination token from previous response
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Successfully retrieved violations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ViolationListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-amazon-apigateway-integration:
+        type: "aws_proxy"
+        httpMethod: "POST"
+        uri: 
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ViolationFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+
+  /violations/by-type/{org_id}/{violation_type}:
+    get:
+      tags:
+        - Governance Violations
+      summary: Get violations by type
+      operationId: getViolationsByType
+      description: Retrieves violations for a specific organization and violation type.
+      parameters:
+        - name: org_id
+          in: path
+          required: true
+          description: Organization identifier
+          schema:
+            type: string
+        - name: violation_type
+          in: path
+          required: true
+          description: Violation type to query
+          schema:
+            type: string
+        - name: start_time
+          in: query
+          required: false
+          description: Filter by start time (ISO 8601 format)
+          schema:
+            type: string
+            format: date-time
+        - name: end_time
+          in: query
+          required: false
+          description: Filter by end time (ISO 8601 format)
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of results to return (1-100)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: next_token
+          in: query
+          required: false
+          description: Pagination token from previous response
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Successfully retrieved violations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ViolationListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-amazon-apigateway-integration:
+        type: "aws_proxy"
+        httpMethod: "POST"
+        uri: 
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ViolationFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+
+  /violations/by-team/{org_id}/{team_id}:
+    get:
+      tags:
+        - Governance Violations
+      summary: Get violations by team
+      operationId: getViolationsByTeam
+      description: Retrieves violations for a specific organization and team.
+      parameters:
+        - name: org_id
+          in: path
+          required: true
+          description: Organization identifier
+          schema:
+            type: string
+        - name: team_id
+          in: path
+          required: true
+          description: Team identifier
+          schema:
+            type: string
+        - name: start_time
+          in: query
+          required: false
+          description: Filter by start time (ISO 8601 format)
+          schema:
+            type: string
+            format: date-time
+        - name: end_time
+          in: query
+          required: false
+          description: Filter by end time (ISO 8601 format)
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of results to return (1-100)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: next_token
+          in: query
+          required: false
+          description: Pagination token from previous response
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Successfully retrieved violations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ViolationListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-amazon-apigateway-integration:
+        type: "aws_proxy"
+        httpMethod: "POST"
+        uri: 
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ViolationFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+
+components:
+  schemas:
+    # Audit Trace Schemas
+    AuditTrace:
+      type: object
+      description: Audit trace summary for a trigger/run
+      properties:
+        pk:
+          type: string
+          description: Partition key (org_id)
+        sk:
+          type: string
+          description: Sort key (audit_trace_id)
+        audit_trace_id:
+          type: string
+          description: Unique audit trace identifier
+        transaction_id:
+          type: string
+          description: Associated transaction identifier
+        trace_status:
+          type: string
+          enum:
+            - complete
+            - incomplete
+            - broken_chain
+            - orphaned
+          description: Status of the trace
+        span_count:
+          type: integer
+          description: Number of spans in this trace
+        root_span_id:
+          type: string
+          description: ID of the root span
+        start_time_utc:
+          type: string
+          format: date-time
+          description: Trace start timestamp
+        last_event_utc:
+          type: string
+          format: date-time
+          description: Last event timestamp
+        agent_ids:
+          type: array
+          items:
+            type: string
+          description: List of agent IDs involved in the trace
+        session_ids:
+          type: array
+          items:
+            type: string
+          description: List of session IDs involved in the trace
+      required:
+        - pk
+        - sk
+        - audit_trace_id
+        - trace_status
+        - span_count
+
+    AuditTraceListResponse:
+      type: object
+      description: Paginated list of audit traces
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditTrace'
+        next_token:
+          type: string
+          description: Token for retrieving next page of results
+        item_count:
+          type: integer
+          description: Number of items in current page
+      required:
+        - items
+        - item_count
+
+    # Invocation Event Schemas
+    InvocationEvent:
+      type: object
+      description: Span-level invocation event
+      properties:
+        pk:
+          type: string
+          description: Partition key (org_id#audit_trace_id)
+        sk:
+          type: string
+          description: Sort key (span_id)
+        event_id:
+          type: string
+          description: Unique event identifier
+        audit_trace_id:
+          type: string
+          description: Associated audit trace ID
+        span_id:
+          type: string
+          description: Unique span identifier
+        parent_span_id:
+          type: string
+          description: Parent span ID (if applicable)
+        org_id:
+          type: string
+          description: Organization identifier
+        team_id:
+          type: string
+          description: Team identifier
+        agent_id:
+          type: string
+          description: Agent identifier
+        session_id:
+          type: string
+          description: Session identifier
+        transaction_id:
+          type: string
+          description: Transaction identifier
+        event_time_utc:
+          type: string
+          format: date-time
+          description: Event timestamp
+        event_time_epoch_ms:
+          type: integer
+          description: Event timestamp in milliseconds since epoch
+        decision_seq:
+          type: integer
+          description: Decision sequence number
+        model_name:
+          type: string
+          description: Model used in this invocation
+        model_provider:
+          type: string
+          description: Model provider
+        selected_option:
+          type: string
+          description: Selected option from the model
+        confidence:
+          type: number
+          format: float
+          description: Confidence score
+        output:
+          type: object
+          description: Output result
+          properties:
+            result:
+              type: string
+        event_hash_sha256:
+          type: string
+          description: SHA256 hash of the event
+        prev_event_hash_sha256:
+          type: string
+          description: SHA256 hash of the previous event (for chain validation)
+        s3_key:
+          type: string
+          description: S3 key pointer to canonical raw event
+
+    InvocationEventListResponse:
+      type: object
+      description: Paginated list of invocation events
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/InvocationEvent'
+        next_token:
+          type: string
+          description: Token for retrieving next page of results
+        item_count:
+          type: integer
+          description: Number of items in current page
+      required:
+        - items
+        - item_count
+
+    # Decision Event Schemas
+    DecisionEvent:
+      type: object
+      description: Explicit decision event for decision analytics
+      properties:
+        pk:
+          type: string
+          description: Partition key (agent_id)
+        sk:
+          type: string
+          description: Sort key (span_id#decision_seq)
+        audit_trace_id:
+          type: string
+          description: Associated audit trace ID
+        org_id:
+          type: string
+          description: Organization identifier
+        env:
+          type: string
+          description: Environment identifier
+        event_time_utc:
+          type: string
+          format: date-time
+          description: Event timestamp
+        action:
+          type: string
+          description: Action taken in the decision
+        decision_type:
+          type: string
+          description: Type of decision made
+        inputs_hash:
+          type: string
+          description: Hash of decision inputs
+        outputs_hash:
+          type: string
+          description: Hash of decision outputs
+        is_redacted:
+          type: boolean
+          description: Whether the decision data has been redacted
+        confidence:
+          type: number
+          format: float
+          description: Confidence score of the decision
+        selected_option:
+          type: string
+          description: Selected option
+
+    DecisionEventListResponse:
+      type: object
+      description: Paginated list of decision events
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DecisionEvent'
+        next_token:
+          type: string
+          description: Token for retrieving next page of results
+        item_count:
+          type: integer
+          description: Number of items in current page
+      required:
+        - items
+        - item_count
+
+    # Violation Schemas
+    Violation:
+      type: object
+      description: Governance policy or integrity violation
+      properties:
+        pk:
+          type: string
+          description: Partition key (org_id)
+        sk:
+          type: string
+          description: Sort key (violation_time_utc#event_id)
+        violation_type:
+          type: string
+          description: Type of violation
+        severity:
+          type: string
+          enum:
+            - critical
+            - high
+            - medium
+            - low
+          description: Severity level
+        team_id:
+          type: string
+          description: Team identifier
+        agent_id:
+          type: string
+          description: Agent identifier
+        audit_trace_id:
+          type: string
+          description: Associated audit trace ID
+        is_resolved:
+          type: boolean
+          description: Whether the violation has been resolved
+        violation_time_utc:
+          type: string
+          format: date-time
+          description: Violation detection timestamp
+        event_id:
+          type: string
+          description: Associated event identifier
+
+    ViolationListResponse:
+      type: object
+      description: Paginated list of violations
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Violation'
+        next_token:
+          type: string
+          description: Token for retrieving next page of results
+        item_count:
+          type: integer
+          description: Number of items in current page
+      required:
+        - items
+        - item_count
+
+    # Error Schemas
+    ErrorResponse:
+      type: object
+      description: Error response
+      properties:
+        error_code:
+          type: string
+          description: Error code
+        message:
+          type: string
+          description: Error message
+        timestamp:
+          type: string
+          format: date-time
+          description: Error timestamp
+        request_id:
+          type: string
+          description: Request ID for debugging
+      required:
+        - error_code
+        - message
+
+  responses:
+    BadRequest:
+      description: Bad request - validation error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error_code: INVALID_REQUEST
+            message: Missing required parameter org_id
+            timestamp: '2024-01-15T10:30:00Z'
+            request_id: req-12345
+
+    Unauthorized:
+      description: Unauthorized - missing or invalid authentication
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error_code: UNAUTHORIZED
+            message: Missing or invalid AWS credentials
+            timestamp: '2024-01-15T10:30:00Z'
+            request_id: req-12345
+
+    Forbidden:
+      description: Forbidden - insufficient permissions
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error_code: FORBIDDEN
+            message: Caller role is not authorized to access this API
+            timestamp: '2024-01-15T10:30:00Z'
+            request_id: req-12345
+
+    NotFound:
+      description: Not found - resource does not exist
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error_code: NOT_FOUND
+            message: Audit trace not found
+            timestamp: '2024-01-15T10:30:00Z'
+            request_id: req-12345
+
+    InternalServerError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error_code: INTERNAL_ERROR
+            message: An unexpected error occurred while processing your request
+            timestamp: '2024-01-15T10:30:00Z'
+            request_id: req-12345
+
+  securitySchemes:
+    AwsIamAuth:
+      type: "apiKey"
+      name: "Authorization"
+      in: "header"
+      x-amazon-apigateway-authtype: "awsSigv4"
+    ApiKeyAuth:
+      type: "apiKey"
+      name: "x-api-key"
+      in: "header"
+
+security:
+  - ApiKeyAuth: []
+  - AwsIamAuth: []

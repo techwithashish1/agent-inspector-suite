@@ -1,0 +1,39 @@
+{
+  "name": "supportagent",
+  "version": 1,
+  "tags": {
+    "agentcore:created-by": "agentcore-cli",
+    "agentcore:project-name": "supportagent"
+  },
+  "runtimes": [
+    {
+      "name": "langgraph_support_agent",
+      "build": "CodeZip",
+      "entrypoint": "src/agent_inspector_sample_agent/agentcore_runtime.py",
+      "codeLocation": ".",
+      "runtimeVersion": "PYTHON_3_11",
+      "instrumentation": {
+        "enableOtel": false
+      },
+      "networkMode": "PUBLIC",
+      "protocol": "HTTP",
+      "envVars": [
+        { "name": "AGENT_INSPECTOR_S3_BUCKET", "value": "smilewithashu-ai-agent-goverance-audit-data-bucket" },
+        { "name": "AGENT_INSPECTOR_ORG_ID", "value": "my-org-id" },
+        { "name": "AGENT_INSPECTOR_TEAM_ID", "value": "my-team-id-1" },
+        { "name": "AGENT_INSPECTOR_AGENT_ID", "value": "langgraph-support-agent" },
+        { "name": "AGENT_INSPECTOR_ENV", "value": "prod" },
+        { "name": "AGENT_INSPECTOR_COMPLIANCE_MODE", "value": "best_effort" },
+        { "name": "BEDROCK_MODEL_ID", "value": "amazon.nova-lite-v1:0" },
+        { "name": "AWS_REGION", "value": "us-east-1" }
+      ]
+    }
+  ],
+  "memories": [],
+  "credentials": [],
+  "payments": [],
+  "evaluators": [],
+  "onlineEvalConfigs": [],
+  "agentCoreGateways": [],
+  "policyEngines": []
+}

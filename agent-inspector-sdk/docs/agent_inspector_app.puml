@@ -1,0 +1,177 @@
+@startuml agent-inspector-app — Detailed Architecture
+
+' ─── No external includes — renders offline in any PlantUML tool ─────────────
+
+top to bottom direction
+skinparam defaultFontName Arial
+skinparam defaultFontSize 11
+skinparam ArrowThickness 1.5
+skinparam ArrowColor #444444
+skinparam ArrowFontSize 10
+skinparam Padding 6
+skinparam RectangleBorderThickness 1.5
+skinparam ComponentBorderThickness 1.5
+skinparam ComponentFontSize 10
+skinparam StorageFontSize 10
+skinparam NoteFontSize 9
+
+skinparam component {
+    BackgroundColor #FFFFFF
+    BorderColor #555599
+}
+skinparam storage {
+    BackgroundColor #E8F5E9
+    BorderColor #2E7D32
+}
+
+title <size:16><b>agent-inspector-app</b> — Detailed Internal Architecture</size>\n<size:11><i>React 18 + TypeScript SPA  •  ALB (internal VPC)  •  react-flow DAG  •  Radix UI  •  Vite</i></size>
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' USERS
+' ═══════════════════════════════════════════════════════════════════════════════
+
+actor "<b>Audit & Compliance</b>\nTrace queries\nViolation reports" as auditor #FFE082
+actor "<b>Platform Ops</b>\nBroken chain dashboard\nHealth monitoring" as ops #FFE082
+actor "<b>AI Engineering Teams</b>\nTrace debugging\nAgent registry view" as engineer #FFE082
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' ACCESS LAYER
+' ═══════════════════════════════════════════════════════════════════════════════
+
+component "<b>AWS ALB  (Application Load Balancer)</b>\nInternal  •  VPC-bound  •  private subnets only\nNo public internet exposure\nHTTPS listener (TLS 1.2+  •  ACM cert)\nForwards to: S3 (static SPA assets) via Lambda@Edge\nForwards to: API Gateway (REST calls from browser)\nAccess logs → CloudWatch" as alb #FFF8E1
+
+component "<b>IAM + JWT Auth</b>\nOIDC token issued at login\nIn-memory storage ONLY\n  (never localStorage, never sessionStorage,\n   never cookie without HttpOnly+Secure)\nToken refresh: silent re-issue before expiry\nToken claims: org_id · team_id · role · sub\nLogout: in-memory clear + OIDC end_session_endpoint" as iam_auth #FFF8E1
+
+storage "<b>S3 Bucket  (SPA assets)</b>\nBuild output: dist/ (Vite)\nStatic files served via ALB\nNo public access — ALB has read access only\nCache-control: immutable for hashed assets\nCSP header: strict (no unsafe-inline)" as app_s3
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' REACT SPA INTERNALS
+' ═══════════════════════════════════════════════════════════════════════════════
+
+package "<b>React 18 + TypeScript SPA</b>  [src/]  •  Vite build  •  WCAG 2.1 AA" as spa #FFFDE7 {
+
+    ' ── App entry ──────────────────────────────────────────────────────────
+    component "<b>App.tsx  +  main.tsx</b>\nReact Router v6 route definitions\nZustand store providers\nAuth guard: redirect to login if no valid JWT\nTheme: Radix UI themes (light/dark)\nError boundary: catches unhandled render errors" as app_entry #E8F5E9
+
+    ' ── Features ───────────────────────────────────────────────────────────
+    package "<b>features/</b>  —  Feature Modules  (one folder per view)" as features_pkg #FFFDE7 {
+
+        component "<b>trace-explorer/</b>\nTraceExplorer.tsx  •  useTraceExplorer.ts\n\nTable view: paginated list of AuditTrace\nColumns: trace_id · status · agent · time · span_count\nFilters: status · agent_id · team · date range\nSearch: audit_trace_id prefix lookup\nClick row → navigate to chain-visualiser\nAPI: GET /api/v1/traces (cursor paginated)\nZustand: traceListSlice" as feat_te #E3F2FD
+
+        component "<b>chain-visualiser/</b>\nChainVisualiser.tsx  •  useChainVisualiser.ts\n\nDAG visualisation engine:\n  react-flow (canvas-based, WebGL)\n  @dagrejs/dagre (automatic left-to-right layout)\nNode types:\n  span-node     (normal span)\n  decision-node (highlighted: is_decision)\n  gap-node      (uninstrumented_boundary, red)\n  broken-node   (broken_chain terminus, orange)\nEdge rendering:\n  parent → child arrows\n  causal time ordering on event_time_utc\nControls:\n  Zoom · pan · fit-view · minimap\n  Click node → opens SpanDetailView (panel)\nPerformance: 50-node trace renders in ≤ 2s P95\nAPI: GET /api/v1/traces/{id}/spans\nZustand: chainVisualiserSlice" as feat_cv #E3F2FD
+
+        component "<b>span-detail/</b>\nSpanDetailView.tsx  •  useSpanDetail.ts\n\nSlide-in panel (Radix UI Sheet)\nDisplays:\n  span_id · parent_span_id · agent_id\n  action · inputs_hash · outputs_hash\n  event_time_utc · caller_type · session_id\n  schema_version · governance.integrity hash\nHash integrity badge:\n  Green: hash verified (GET /spans/{id}/raw)\n  Red:   tamper detected (HTTP 409 from API)\nRaw JSON viewer: collapsible, monospace\nAPI: GET /api/v1/spans/{id}\n     GET /api/v1/spans/{id}/raw\nZustand: spanDetailSlice" as feat_sd #E3F2FD
+
+        component "<b>broken-chain-dashboard/</b>\nBrokenChainDashboard.tsx\nusebrokenChains.ts\n\nCards view: active broken_chain traces\nEach card: audit_trace_id · org · team\n  gap count · time since broken · severity\nActions: mark resolved · export CSV\nSummary stats:\n  total active · by team · by severity\nAuto-refresh: 30s polling\nAPI: GET /api/v1/health/broken-chains\n     GET /api/v1/governance/violations\n     ?violation_type=broken_chain\nZustand: brokenChainSlice" as feat_bc #E3F2FD
+
+        component "<b>agent-registry/</b>\nAgentRegistryView.tsx\nuseAgentRegistry.ts\n\nTable: registered agents list\nColumns: agent_id · version · health ·\n  owner_team · last_seen · sunset_date\nHealth badge: healthy (green) |\n  degraded (amber) | stale (red)\nSunset warning: amber badge if within 30 days\nDrilldown: agent detail + recent spans\nAPI: GET /api/v1/registry/agents\n     GET /api/v1/agents/{id}/spans\nZustand: agentRegistrySlice" as feat_ar #E3F2FD
+
+        component "<b>governance-violations/</b>\nGovernanceViolationsView.tsx\nuseGovernanceViolations.ts\n\nTable: paginated violations list\nColumns: violation_type · severity ·\n  agent_id · team · time · resolved\nFilters: type · severity · team · date range\nSeverity badges: color-coded\nDrilldown: linked trace or span (if available)\nExport: CSV download via browser\nAPI: GET /api/v1/governance/violations\nZustand: violationsSlice" as feat_gv #E3F2FD
+    }
+
+    ' ── Shared code ────────────────────────────────────────────────────────
+    package "<b>shared/</b>  —  Shared Modules" as shared_pkg #F5F5F5 {
+
+        component "<b>components/</b>\nRadix UI primitive wrappers\n  Button · Dialog · Sheet · Table\n  Badge · Toast · Tooltip · Popover\n  Select · DateRangePicker\nAll components: WCAG 2.1 AA compliant\nKeyboard navigation on all interactive elements" as sh_comp #F5F5F5
+
+        component "<b>hooks/</b>\nuseRBAC(minRole)     — role-gate check\nuseInfiniteScroll()  — cursor pagination helper\nuseDebouncedSearch() — 300ms debounce\nuseAutoRefresh(ms)   — polling with cleanup\nuseExportCSV()       — browser-side CSV export" as sh_hooks #F5F5F5
+
+        component "<b>api/</b>  —  Typed API Client\n\naxios instance with:\n  baseURL from env  VITE_API_BASE_URL\n  JWT header injected from Zustand auth store\n  401 interceptor → silent token refresh\n  Request ID header → X-Request-ID (UUID4)\n\nTyped client functions:\n  getTraces(filters, cursor) → PaginatedResponse\n  getTrace(id) → AuditTrace\n  getTraceSpans(id) → Span[]\n  getSpan(id) → Span\n  getSpanRaw(id) → RawSpanResult  (+ hash status)\n  getBrokenChains(filters) → BrokenChain[]\n  getViolations(filters) → Violation[]\n  getAgents(filters) → Agent[]\n  getRegistryAgent(id) → RegistryAgent" as sh_api #F5F5F5
+
+        component "<b>auth/</b>  —  Auth Utilities (self-contained)\n\ndecodeJWT(token) → JWTClaims\nhasRole(claims, minRole) → bool\nRole hierarchy:\n  team_auditor < team_engineer\n  < org_auditor < platform_admin\n\nTokenStore  (Zustand slice, in-memory only)\n  token: string | null\n  claims: JWTClaims | null\n  setToken() · clearToken() · isExpired()\n\nAuthGuard component:\n  Wraps all authenticated routes\n  Redirects to login if token missing/expired\n  No token ever written to localStorage" as sh_auth #F5F5F5
+
+        component "<b>types/</b>  —  Shared TypeScript Interfaces\n\nAuditTrace · Span · DecisionEvent\nAgent · RegistryAgent · Violation\nJWTClaims · RBACRole\nPaginatedResponse<T> · APIError\nTraceStatus · ViolationType · HealthStatus\n\nAll types mirror API response shapes exactly\n(validated against OpenAPI spec in CI)" as sh_types #F5F5F5
+    }
+}
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' EXTERNAL API
+' ═══════════════════════════════════════════════════════════════════════════════
+
+component "<b>agent-inspector-api</b>\nHTTPS REST\nAPI Gateway HTTP API\nJWT-authenticated endpoints" as api_ext #FFF3E0
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' CDK INFRA
+' ═══════════════════════════════════════════════════════════════════════════════
+
+component "<b>infra/app_stack.py</b>  (CDK Stack)\n\nS3 bucket for SPA assets\nALB with HTTPS listener\n  (internal  •  VPC-bound)\nCDK deploy uploads dist/ to S3\nEnv vars baked into Vite build:\n  VITE_API_BASE_URL\n  VITE_AUTH_DOMAIN\n  VITE_ORG_ID" as cdk_infra #E3F2FD
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' EDGES
+' ═══════════════════════════════════════════════════════════════════════════════
+
+' User → ALB
+auditor  --> alb : HTTPS (internal VPC)
+ops      --> alb : HTTPS (internal VPC)
+engineer --> alb : HTTPS (internal VPC)
+
+' Auth flow
+alb --> iam_auth : OIDC login flow
+iam_auth ..> app_entry : inject JWT claims\n(in-memory token)
+
+' ALB serves SPA
+alb --> app_s3 : serve static assets\n(JS · CSS · HTML)
+app_s3 --> app_entry : loads React SPA\nin browser
+
+' SPA internal navigation
+app_entry --> features_pkg : route to feature
+
+' Features → shared
+feat_te --> sh_api  : getTraces()
+feat_cv --> sh_api  : getTraceSpans()
+feat_sd --> sh_api  : getSpan() · getSpanRaw()
+feat_bc --> sh_api  : getBrokenChains()
+feat_ar --> sh_api  : getAgents()
+feat_gv --> sh_api  : getViolations()
+
+feat_te --> sh_hooks : useInfiniteScroll
+feat_cv --> sh_hooks : (no pagination — loads all spans)
+feat_bc --> sh_hooks : useAutoRefresh(30000)
+
+app_entry --> sh_auth : AuthGuard wraps\nall routes
+
+' API client → external API
+sh_api --> alb       : HTTPS REST  •  JWT header
+alb    --> api_ext   : proxy to API Gateway
+
+' RBAC gates in features
+feat_te ..> sh_hooks : useRBAC('team_auditor')
+feat_gv ..> sh_hooks : useRBAC('org_auditor')
+
+' CDK deploys infra
+cdk_infra --> alb    : deploys
+cdk_infra --> app_s3 : deploys + uploads dist/
+
+' ═══════════════════════════════════════════════════════════════════════════════
+' NOTES
+' ═══════════════════════════════════════════════════════════════════════════════
+
+note right of iam_auth
+  <b>In-memory JWT — security contract</b>
+  Token stored ONLY in Zustand (JS heap).
+  Page refresh requires re-authentication (intentional).
+  XSS cannot exfiltrate token via localStorage API.
+  CSRF is not applicable (no cookies used for auth).
+  HttpOnly cookie for refresh token is the ONLY exception
+  (set by OIDC provider, not accessible to JavaScript).
+end note
+
+note right of feat_cv
+  <b>DAG visualisation performance</b>
+  react-flow uses HTML5 Canvas — not SVG.
+  dagre computes layout in O(n log n) on first render.
+  50-node trace target: ≤ 2s P95 render time.
+  Nodes are memoised with React.memo — re-render only
+  on span selection change, not on every Zustand update.
+end note
+
+note bottom of sh_api
+  <b>API error handling</b>
+  All API errors follow: { error: { code, message, request_id } }
+  HTTP 401 → silent token refresh attempt → retry once
+  HTTP 403 → show RBAC denied toast (no retry)
+  HTTP 409 → show tamper-detected warning banner
+  HTTP 5xx → show retry toast with request_id for support
+end note
+
+@enduml
