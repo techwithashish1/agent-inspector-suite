@@ -33,17 +33,7 @@ API only returns the query-efficient projection.
 
 ## Architecture
 
-```
-Client (SigV4 or API key)
-        │
-        ▼
-API Gateway (private, IAM + API key auth)
-        │
-        ├── GET /audit-traces...            → AuditTraceFunction     → AuditTraceTable
-        ├── GET /invocations/...            → InvocationFunction     → AgentInvocationTable
-        ├── GET /decisions/...              → DecisionFunction       → DecisionEventTable
-        └── GET /violations...              → ViolationFunction      → GovernanceViolationTable
-```
+![alt text](image.png)
 
 - **Infra as code**: [template.yaml](template.yaml) (AWS SAM / CloudFormation).
 - **API contract**: [openapi.yaml](openapi.yaml), imported into API Gateway via

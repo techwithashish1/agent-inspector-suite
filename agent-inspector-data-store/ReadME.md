@@ -12,6 +12,8 @@ Business requirement:
 
 This document uses the existing multi-table model from the architecture and does not introduce any additional table model.
 
+![alt text](image.png)
+
 ## DynamoDB Tables
 
 ### 1) AgentInvocationTable

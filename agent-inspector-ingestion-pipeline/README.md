@@ -2,6 +2,9 @@
 
 S3-driven ingestion pipeline that processes agent event files and projects data into agent-inspector-store(multiple DynamoDB tables) using Lambda and Step Functions.
 
+
+![alt text](image.png)
+
 ## Current Repository Layout
 
 - infra/

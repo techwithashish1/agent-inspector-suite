@@ -12,21 +12,7 @@ documented in `../agent-inspector-external-api/docs/dynamodb-ingestion-design.md
 
 ## Architecture
 
-```
-S3 (static hosting, bucket created upfront)     API Gateway + Lambda (SAM)         DynamoDB
-┌────────────────────────────┐   HTTPS + x-api-key   ┌───────────────────┐   boto3   ┌──────────────────────────┐
-│  React SPA (Vite, TS)      │ ─────────────────────▶ │  FastAPI (Mangum) │ ────────▶ │ AuditTraceTable           │
-│  frontend/                 │                        │  backend/         │           │ AgentInvocationTable      │
-│  fetches /config.json for  │ ◀───────────────────── │                   │ ◀──────── │ DecisionEventTable        │
-│  API endpoint + key        │        JSON            │                   │           │ GovernanceViolationTable  │
-└────────────────────────────┘                        └───────────────────┘           └──────────────────────────┘
-                                                                  │
-                                                                  │ optional, only if
-                                                                  │ RawEventBucketName set
-                                                                  ▼
-                                                          S3 raw event archive
-                                                          (deep drilldown / raw JSON)
-```
+![alt text](image.png)
 
 Why a new backend instead of pointing the browser at
 `agent-inspector-external-api` directly: that API requires AWS SigV4 (IAM)

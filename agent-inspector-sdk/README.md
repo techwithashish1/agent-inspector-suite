@@ -2,6 +2,8 @@
 
 `agent-inspector-sdk` is the Python instrumentation library for Agent Inspector. It captures agent decisions as governance events, hashes them into a canonical audit payload, and persists them to S3 through a buffered flush engine.
 
+![alt text](image.png)
+
 This repository currently implements Epic 1 of the platform:
 
 - configuration validation
