@@ -41,38 +41,8 @@ Deployment order that respects the dependency graph:
 
 ## 3. End-to-End Data Flow
 
-```
- AI Engineering Team's own AWS account                         Central "Agent Inspector" AWS account
-┌──────────────────────────────────┐
-│ Agent process (any runtime)      │
-│  + agent-inspector-sdk            │   S3 PutObject (TLS 1.2+)   ┌───────────────────────────────────────────┐
-│                                    │ ───────────────────────────▶│ S3 raw-event bucket (events/ prefix)       │
-│  sdk.configure(...)                │                              └───────────────────┬─────────────────────┘
-│  sdk.decision(...) × N             │                                                  │ S3 "Object Created"
-│  sdk.flush() / auto-flush every 5s │                                                  ▼
-└──────────────────────────────────┘                              EventBridge rule ─▶ SQS queue (+DLQ) ─▶ EventBridge
-                                                                    Pipe ─▶ Step Functions STANDARD workflow
-                                                                              │
-                                                                              ▼
-                                                    7 Lambdas: ReadAndValidate → (per record, Map state)
-                                                    RouteRecord → WriteAgentInvocation → UpsertAuditTrace
-                                                    → [WriteDecisionEvent] → [WriteGovernanceViolation]
-                                                    → FinalizeFile (moves object to processed/ or failed/)
-                                                                              │
-                                                                              ▼
-                                              DynamoDB: AgentInvocationTable, AuditTraceTable,
-                                              DecisionEventTable, GovernanceViolationTable, PendingParentTable
-                                                                 │                         │
-                                                     ┌───────────┘                         └───────────┐
-                                                     ▼                                                  ▼
-                                    agent-inspector-external-api                         agent-inspector-dashboard
-                                    (API Gateway, IAM + API key,                         (API Gateway, API key only,
-                                    4 read Lambdas, CRUD-scoped IAM)                      1 FastAPI Lambda, read-only IAM)
-                                                     │                                                  │
-                                                     ▼                                                  ▼
-                                    External / partner automation systems           React SPA → Audit & Compliance,
-                                    (cross-account IAM role consumers)               Platform Ops (human investigators)
-```
+![alt text](all_docs/Agent_Inspector_Platform_Architecture.png)
+
 
 **Step-by-step:**
 
